@@ -4,12 +4,18 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler, TargetEncoder
+from sklearn.preprocessing import MinMaxScaler, OneHotEncoder, OrdinalEncoder, StandardScaler, TargetEncoder
 from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (mean_absolute_error, mean_squared_error, r2_score,
     accuracy_score, precision_score, recall_score, f1_score, roc_auc_score,
     confusion_matrix)
+
+TARGET_DEPENDENCIES = {
+    'readmitted_30d': ['readmitted'],
+    'readmitted': ['readmitted_30d'],
+    'time_in_hospital': ['readmitted', 'readmitted_30d'],
+}
 
 ID_COLUMNS = {'encounter_id', 'patient_nbr'}
 # Известные кодовые поля Diabetes трактуются как категории, а не как количественные шкалы.
@@ -100,7 +106,7 @@ def normalize_frame(df, overrides=None):
     return out
 
 
-def binary_target_mapping(series):
+def binary_target_mapping(series, *, strict=False):
     """Преобразует любой бинарный категориальный признак в метки 0/1.
 
     Числовые 0/1 сохраняются. Для распространённых текстовых пар используется
@@ -121,6 +127,9 @@ def binary_target_mapping(series):
     if not numeric.isna().any() and set(numeric.astype(float).tolist())=={0.0,1.0}:
         return {values[i]: int(float(numeric.iloc[i])) for i in range(2)}
 
+    if strict:
+        return None
+
     def token(value):
         return str(value).strip().casefold()
     tokens=[token(v) for v in values]
@@ -135,10 +144,13 @@ def binary_target_mapping(series):
     ordered=sorted(range(2),key=lambda i:(tokens[i],str(values[i])))
     return {values[ordered[0]]:0,values[ordered[1]]:1}
 
-def prepare_xy(df, target, features, task_type, encoding=None):
+def prepare_xy(df, target, features, task_type, encoding=None, scaling="StandardScaler", overrides=None):
+    leaked = [name for name in TARGET_DEPENDENCIES.get(target, []) if name in features]
+    if leaked:
+        raise ValueError('Факторы раскрывают целевое значение: ' + ', '.join(leaked))
     if target not in df.columns: raise ValueError('Целевой признак отсутствует в датасете.')
     if not features or len(features)>MAX_FACTORS: raise ValueError('Выберите от 1 до 200 факторов.')
-    if target in features or any(f not in df.columns for f in features): raise ValueError('Некорректный список факторов.')
+    if target in features or any(f in ID_COLUMNS or f not in df.columns for f in features): raise ValueError('Некорректный список факторов.')
     yraw=df[target]
     target_mapping=None
     if task_type=='classification':
@@ -153,19 +165,39 @@ def prepare_xy(df, target, features, task_type, encoding=None):
     data=df.loc[keep].copy().reset_index(drop=True)
     y=y.loc[keep].astype(int if task_type=='classification' else float).reset_index(drop=True)
     X=data[features].copy()
+    copies = []
+    for name in X:
+        values = X[name].replace('Не указано', np.nan)
+        observed = values.notna()
+        if observed.sum() < 3 or y[observed].nunique() < 2:
+            continue
+        numeric_values = pd.to_numeric(values[observed], errors='coerce')
+        if numeric_values.eq(y[observed]).all():
+            copies.append(name)
+        elif task_type == 'classification' and values[observed].nunique() == 2:
+            pairs = pd.DataFrame({'factor': values[observed], 'target': y[observed]}).drop_duplicates()
+            if len(pairs) == 2:
+                copies.append(name)
+    if copies:
+        raise ValueError('Обнаружены копии или бинарные перекодировки цели: ' + ', '.join(copies))
     empty=[c for c in features if X[c].isna().all()]
     if empty: raise ValueError('Полностью пустые факторы нельзя использовать: '+', '.join(empty))
-    categorical=[c for c in features if not pd.api.types.is_numeric_dtype(X[c]) or set(pd.to_numeric(X[c],errors='coerce').dropna().unique()).issubset({0,1}) and X[c].nunique()<=2]
+    kinds = {c['name']: c['kind'] for c in infer_columns(df, overrides)}
+    categorical = [c for c in features if kinds[c] == 'categorical']
+    X[categorical] = X[categorical].astype(object)
     numeric=[c for c in features if c not in categorical]
     transformers=[]
     encoding=encoding or {}
+    scalers = {'StandardScaler': StandardScaler, 'MinMaxScaler': MinMaxScaler}
+    if scaling not in scalers:
+        raise ValueError('Неизвестный метод масштабирования.')
     if numeric:
-        transformers.append(('numeric',Pipeline([('imputer',SimpleImputer(strategy='median')),('scale',StandardScaler())]),numeric))
+        transformers.append(('numeric',Pipeline([('imputer',SimpleImputer(strategy='median')),('scale',scalers[scaling]())]),numeric))
     for i, col in enumerate(categorical):
         method=encoding.get(col,'One-Hot')
         if method not in ('One-Hot','Ordinal','Target Encoding'):
             raise ValueError(f'Неизвестный метод кодирования для {col}: {method}')
-        encoder=(OneHotEncoder(handle_unknown='ignore') if method=='One-Hot' else OrdinalEncoder(handle_unknown='use_encoded_value',unknown_value=-1) if method=='Ordinal' else TargetEncoder(target_type='auto',smooth='auto',cv=5,shuffle=True,random_state=42))
+        encoder=(OneHotEncoder(handle_unknown='ignore') if method=='One-Hot' else OrdinalEncoder(handle_unknown='use_encoded_value',unknown_value=-1) if method=='Ordinal' else TargetEncoder(target_type='continuous' if task_type=='regression' else 'binary', cv=5))
         transformers.append((f'cat_{i}',Pipeline([('imputer',SimpleImputer(strategy='most_frequent')),('encoder',encoder)]),[col]))
     prep=ColumnTransformer(transformers,remainder='drop')
     return data,X,y,categorical,numeric,prep,target_mapping

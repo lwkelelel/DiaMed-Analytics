@@ -11,6 +11,8 @@ set "PY_CMD="
 py -3.12 -c "import sys" >nul 2>&1 && set "PY_CMD=py -3.12"
 if not defined PY_CMD (py -3.11 -c "import sys" >nul 2>&1 && set "PY_CMD=py -3.11")
 if not defined PY_CMD (py -3.13 -c "import sys" >nul 2>&1 && set "PY_CMD=py -3.13")
+if not defined PY_CMD (py -3.14 -c "import sys" >nul 2>&1 && set "PY_CMD=py -3.14")
+if not defined PY_CMD if exist "%LOCALAPPDATA%\Programs\Python\Python314\python.exe" set PY_CMD="%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
 if not defined PY_CMD (
  echo ERROR: A compatible Python version was not found.
  echo Install Python 3.12 from https://www.python.org/downloads/

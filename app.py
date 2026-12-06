@@ -19,7 +19,7 @@ from database import ROOT, connect, init_db, log_event, query
 from ml import (TASKS, CATEGORICAL, normalize, split_by_patient, build_model, scores,
                 validate_processing, transformed_preview, SCALERS, ENCODINGS)
 from studio_ml import (infer_columns, normalize_frame, validate_type_overrides, prepare_xy, split_indices, imbalance_info,
-                       build_pipeline, evaluate_regression, evaluate_classification, binary_target_mapping, MAX_FACTORS)
+                       build_pipeline, evaluate_regression, evaluate_classification, binary_target_mapping, MAX_FACTORS, TARGET_DEPENDENCIES)
 NUMERIC = {
     "time_in_hospital",
     "num_lab_procedures",
@@ -282,7 +282,7 @@ def store_experiment(dataset_id, task_id, data, features, model, splits, all_sco
 
 @app.get('/')
 def home():
-    return render_template('home.html', tasks=TASKS, descriptions=DESCRIPTIONS, datasets=dataset_rows(), dataset=current_dataset(), active='home')
+    return render_template('home.html', tasks=TASKS, descriptions=DESCRIPTIONS, datasets=dataset_rows(), dataset=current_dataset(), examples=STUDIO_EXAMPLES, active='home')
 
 
 @app.post('/import')
@@ -377,11 +377,40 @@ def replace_dataset(dataset_id):
         return jsonify(error=str(e)),400
 
 
+STUDIO_EXAMPLES = {
+    'wisconsin': 'Wisconsin Breast Cancer · классификация · 569 строк',
+    'diabetes_progression': 'Diabetes Progression · регрессия · 442 строки',
+    'wine_binary': 'Wine · бинарная классификация · 178 строк',
+}
+
+
+@app.post('/studio/example')
+def studio_import_example():
+    from sklearn.datasets import load_breast_cancer, load_diabetes, load_wine
+
+    key = request.form.get('example')
+    if key not in STUDIO_EXAMPLES:
+        abort(400)
+    frame = {
+        'wisconsin': load_breast_cancer,
+        'diabetes_progression': load_diabetes,
+        'wine_binary': load_wine,
+    }[key](as_frame=True).frame
+    if key == 'wine_binary':
+        frame['target'] = frame['target'].eq(0).astype(int)
+    path = DATA_DIR / f'{key}.csv'
+    frame.to_csv(path, index=False)
+    dataset_id, _ = import_csv(path, enforce_limit=True)
+    return redirect(url_for('studio', dataset_id=dataset_id))
+
+
 @app.get('/studio')
 def studio():
-    ds=current_dataset()
+    dataset_id=request.args.get('dataset_id', type=int)
+    selected=query('SELECT * FROM datasets WHERE id=?',(dataset_id,)) if dataset_id else []
+    ds=selected[0] if selected else current_dataset()
     columns=query('SELECT * FROM dataset_columns WHERE dataset_id=? ORDER BY position',(ds['id'],)) if ds else []
-    return render_template('studio.html',dataset=ds,datasets=dataset_rows(),columns=columns,active='studio')
+    return render_template('studio.html',dataset=ds,datasets=dataset_rows(),columns=columns,examples=STUDIO_EXAMPLES,active='studio')
 
 @app.get('/api/studio/dataset/<int:dataset_id>')
 def studio_dataset(dataset_id):
@@ -430,6 +459,8 @@ def studio_dataset(dataset_id):
         c['manual_override']=c['name'] in saved_types
         c['role']=saved_roles.get(c['name'],'auto')
     return jsonify(dataset={'id':dataset_id,'name':ds[0]['name'],'rows':len(df),'columns':len(columns)},columns=columns,summaries=summaries,correlation=correlation,
+                   experiments=query('''SELECT id, target_column, created_at FROM experiments
+                       WHERE dataset_id=? AND task_type_id IS NOT NULL ORDER BY id DESC''',(dataset_id,)),
                    preview=df.head(8).replace({np.nan:None}).astype(object).to_dict('records'),type_warnings=list(type_warnings.values()))
 
 @app.post('/api/studio/dataset/<int:dataset_id>/column-type')
@@ -492,17 +523,14 @@ def studio_target_options(dataset_id):
     df=normalize_frame(source,overrides)
     columns=infer_columns(df,overrides)
     roles=dataset_role_overrides(dataset_id)
-    has_explicit_target=any(role=='target' for role in roles.values())
-    def can_be_target(name):
-        role=roles.get(name,'auto')
-        return role!='exclude' and role!='feature' and (not has_explicit_target or role=='target')
-    regression=[c['name'] for c in columns if can_be_target(c['name']) and c['kind']=='numeric' and df[c['name']].nunique(dropna=True)>1]
+    regression=[c['name'] for c in columns if c['kind']=='numeric' and df[c['name']].nunique(dropna=True)>1]
     classification=[]
     classification_details={}
     for c in columns:
-        # Любой столбец ровно с двумя фактическими значениями можно закодировать в 0/1.
-        mapping=binary_target_mapping(df[c['name']])
-        if can_be_target(c['name']) and mapping is not None:
+        if c['kind'] != 'categorical':
+            continue
+        mapping=binary_target_mapping(df[c['name']], strict=True)
+        if mapping is not None:
             classification.append(c['name'])
             counts={0:0,1:0}
             for raw_value,class_value in mapping.items():
@@ -514,7 +542,7 @@ def studio_target_options(dataset_id):
             }
     for c in columns:c['role']=roles.get(c['name'],'auto')
     return jsonify(regression=regression,classification=classification,
-                   classification_details=classification_details,columns=columns)
+                   classification_details=classification_details,columns=columns,excluded_factors=TARGET_DEPENDENCIES)
 
 @app.post('/api/studio/imbalance')
 def studio_imbalance():
@@ -524,7 +552,7 @@ def studio_imbalance():
     if source is None:return jsonify(error='CSV-файл недоступен.'),404
     df=normalize_frame(source,dataset_type_overrides(ds[0]['id'])); target=cfg.get('target')
     if target not in df:return jsonify(error='Целевой признак не найден.'),400
-    mapping=binary_target_mapping(df[target])
+    mapping=binary_target_mapping(df[target], strict=True)
     if mapping is None:return jsonify(error='Для классификации нужна целевая переменная ровно с двумя фактическими значениями.'),400
     y=df[target].replace('Не указано',np.nan).map(mapping).dropna().astype(int)
     return jsonify(imbalance=imbalance_info(y),target_mapping={str(k):v for k,v in mapping.items()})
@@ -550,17 +578,13 @@ def studio_preprocessing_preview():
             raise ValueError('Выберите тип задачи.')
         if not features or len(features)>MAX_FACTORS:
             raise ValueError('Выберите от 1 до 200 факторов.')
-        roles=dataset_role_overrides(dataset_id)
-        forbidden=[f for f in features if roles.get(f) in ('target','exclude')]
-        if forbidden:
-            raise ValueError('Эти столбцы нельзя использовать как факторы: '+', '.join(forbidden))
-        if roles.get(target) in ('feature','exclude'):
-            raise ValueError('Выбранная цель помечена как фактор или исключённая.')
-        if any(role=='target' for role in roles.values()) and roles.get(target)!='target':
-            raise ValueError('Выберите целевой признак, отмеченный ролью Y.')
+        options = studio_target_options(dataset_id).get_json()
+        if target not in options.get(task_type, []):
+            raise ValueError('Выберите целевой признак, совместимый с типом задачи.')
         df=normalize_frame(source,dataset_type_overrides(dataset_id))
         data,X,y,categorical,numeric,prep,target_mapping=prepare_xy(
-            df,target,features,task_type,cfg.get('encoding') or {})
+            df,target,features,task_type,cfg.get('encoding') or {},
+            cfg.get('scaling','StandardScaler'), dataset_type_overrides(dataset_id))
         if 'patient_nbr' not in data:
             data['patient_nbr']=data['encounter_id'].astype(str)
         val_fraction=float(cfg.get('val_fraction',.1)) if task_type=='classification' else 0.0
@@ -609,18 +633,18 @@ def studio_train():
         if source is None: raise ValueError('CSV-файл датасета недоступен.')
         df=normalize_frame(source,dataset_type_overrides(dataset_id)); task_type=cfg.get('task_type'); target=cfg.get('target')
         features=cfg.get('features') or []; selected=list(dict.fromkeys(cfg.get('metrics') or []))
-        roles=dataset_role_overrides(dataset_id)
-        forbidden=[f for f in features if roles.get(f) in ('target','exclude')]
-        if forbidden: raise ValueError('Эти столбцы помечены как целевые или исключённые и не могут быть факторами: '+', '.join(forbidden))
-        if roles.get(target) in ('feature','exclude'): raise ValueError('Выбранная целевая переменная помечена как фактор или исключённая.')
-        if any(role=='target' for role in roles.values()) and roles.get(target)!='target':
-            raise ValueError('Сначала выберите одну из колонок, явно отмеченных как целевая переменная Y.')
-        allowed={'regression':['MAE','RMSE','R2'],'classification':['Accuracy','Precision','Recall','F1','ROC-AUC']}
+        options = studio_target_options(dataset_id).get_json()
+        if target not in options.get(task_type, []):
+            raise ValueError('Целевая переменная несовместима с типом задачи.')
+        allowed={'regression':['MAE','MSE','RMSE','R2'],'classification':['Accuracy','Precision','Recall','F1','ROC-AUC']}
         if task_type not in allowed: raise ValueError('Выберите тип задачи.')
         if not selected or any(m not in allowed[task_type] for m in selected): raise ValueError('Выберите допустимые метрики.')
+        if not features or len(features) > MAX_FACTORS:
+            raise ValueError('Выберите от 1 до 200 факторов.')
+        scaling=cfg.get('scaling','StandardScaler')
         encoding=cfg.get('encoding') or {}
         if not isinstance(encoding,dict): raise ValueError('Некорректные настройки кодирования.')
-        data,X,y,categorical,numeric,prep,target_mapping=prepare_xy(df,target,features,task_type,encoding)
+        data,X,y,categorical,numeric,prep,target_mapping=prepare_xy(df,target,features,task_type,encoding,scaling,dataset_type_overrides(dataset_id))
         # Исключаем строки без идентификатора пациента и целевого значения; train/val/test не пересекаются по пациентам.
         if 'patient_nbr' not in data:data['patient_nbr']=data['encounter_id'].astype(str)
         val_fraction=float(cfg.get('val_fraction',.1)) if task_type=='classification' else 0.0
@@ -632,7 +656,9 @@ def studio_train():
         model=build_pipeline(prep,task_type,cfg.get('algorithm','default'))
         model.fit(X.iloc[splits['train']],y.iloc[splits['train']])
         val_probs=None
-        threshold_tuned=bool(task_type=='classification' and threshold_mode=='auto' and len(splits['validation']))
+        threshold_tuned=task_type=='classification' and threshold_mode=='auto'
+        if threshold_tuned and not len(splits['validation']):
+            raise ValueError('Для автоматического порога задайте ненулевую долю валидационной выборки.')
         if threshold_tuned:
             val_probs=model.predict_proba(X.iloc[splits['validation']])[:,1]
             # Автоматический порог максимизирует F1 на validation, не используя test.
@@ -651,7 +677,7 @@ def studio_train():
                     VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     (dataset_id,now,cfg.get('algorithm','LinearRegression' if task_type=='regression' else 'LogisticRegression'),int(cfg.get('seed',42)),
                      float(cfg.get('test_fraction',.2)),val_fraction,1.0,0.0,json.dumps(features,ensure_ascii=False),
-                     json.dumps({'categorical':categorical,'numeric':numeric,'encoding':encoding,'target_mapping':{str(k):v for k,v in (target_mapping or {}).items()}},ensure_ascii=False),str(model_path.relative_to(ROOT)),sklearn.__version__,'Обучена',
+                     json.dumps({'categorical':categorical,'numeric':numeric,'encoding':encoding,'scaling':scaling,'threshold_mode':threshold_mode,'target_mapping':{str(k):v for k,v in (target_mapping or {}).items()}},ensure_ascii=False),str(model_path.relative_to(ROOT)),sklearn.__version__,'Обучена',
                      task_type_id,target,threshold if task_type=='classification' else None,json.dumps(selected),str(cfg.get('hypothesis',''))[:2000]))
                 exp_id=expcur.lastrowid
                 modelcur=con.execute('INSERT INTO models(name,algorithm,task_type_id,model_file,sklearn_version,created_at,metadata_json) VALUES(?,?,?,?,?,?,?)', ('Модель универсального эксперимента',cfg.get('algorithm','LinearRegression' if task_type=='regression' else 'LogisticRegression'),task_type_id,str(model_path.relative_to(ROOT)),sklearn.__version__,now,json.dumps({'scope':'universal','target':target},ensure_ascii=False)))
@@ -709,14 +735,14 @@ def studio_train():
                         for encounter,actual,predicted in zip(part['encounter_id'],yy,(probs>=threshold).astype(int)):
                             con.execute('INSERT INTO predictions(experiment_id,hospitalization_id,split,actual,predicted,created_at) VALUES(?,?,?,?,?,?)',
                                 (exp_id,idmap.get(str(encounter)),split,float(actual),float(predicted),now))
-                con.execute('INSERT INTO event_log(at,action,details,experiment_id) VALUES(?,?,?,?)',(now,'Универсальный эксперимент',f'{task_type}; target={target}; train={split_counts.get("train",0)}',exp_id))
+                con.execute('INSERT INTO event_log(at,action,details,experiment_id) VALUES(?,?,?,?)',(now,'Универсальный эксперимент',f'{task_type}; target={target}; сохранены выборки: {split_counts}',exp_id))
         except Exception:
             model_path.unlink(missing_ok=True);raise
         return jsonify(ok=True,id=exp_id,task_type=task_type,target=target,target_mapping={str(k):v for k,v in (target_mapping or {}).items()},threshold=threshold if task_type=='classification' else None,threshold_mode=threshold_mode,threshold_tuned=threshold_tuned,
-            model_name=('Линейная регрессия (LinearRegression)' if task_type=='regression' else 'Логистическая регрессия (LogisticRegression, class_weight=balanced)'),algorithm=('LinearRegression' if task_type=='regression' else 'LogisticRegression'),features=features,preprocessing=('Числовые: медиана + StandardScaler; категориальные: наиболее частое значение + выбранное кодирование ('+', '.join(f'{k}: {v}' for k,v in encoding.items()) or 'One-Hot по умолчанию')+')',hypothesis=str(cfg.get('hypothesis',''))[:2000],metrics=split_results,counts=split_counts,imbalance=imbalance_info(y) if task_type=='classification' else None,
+            model_name=('Линейная регрессия (LinearRegression)' if task_type=='regression' else 'Логистическая регрессия (LogisticRegression, class_weight=balanced)'),algorithm=('LinearRegression' if task_type=='regression' else 'LogisticRegression'),features=features,preprocessing=('Числовые: медиана + '+scaling+'; категориальные: наиболее частое значение + выбранное кодирование ('+', '.join(f'{k}: {v}' for k,v in encoding.items()) or 'One-Hot по умолчанию')+')',hypothesis=str(cfg.get('hypothesis',''))[:2000],metrics=split_results,counts=split_counts,imbalance=imbalance_info(y) if task_type=='classification' else None,
             test_scatter=regression_test_points if task_type=='regression' else None,
             factor_scatter={'feature':regression_scatter_feature,'points':regression_factor_points} if task_type=='regression' else None,
-            message=('Модель обучена. Train/test сохранены в SQLite.' if task_type=='regression' else 'Модель обучена. Train/validation/test сохранены в SQLite.'))
+            message=('Модель обучена. Выборки сохранены в SQLite.' if task_type=='regression' else 'Модель обучена. Train/validation/test сохранены в SQLite.'))
     except Exception as e:return jsonify(error=str(e)),400
 
 @app.get('/api/studio/experiment/<int:exp_id>/samples')
@@ -725,8 +751,6 @@ def studio_samples(exp_id):
     if split not in ('train','validation','test'):return jsonify(error='Некорректная выборка.'),400
     exp=query('SELECT task_type_id FROM experiments WHERE id=?',(exp_id,))
     if not exp:return jsonify(error='Эксперимент не найден.'),404
-    task=query('SELECT code FROM task_types WHERE id=?',(exp[0]['task_type_id'],))
-    if task and task[0]['code']=='regression' and split=='validation':return jsonify(error='Для линейной регрессии валидационная выборка не формируется.'),400
     page=max(1,request.args.get('page',1,type=int))
     per_page=request.args.get('per_page',50,type=int)
     per_page=max(10,min(200,per_page or 50))
@@ -779,7 +803,13 @@ def studio_experiment(exp_id):
     e=rows[0]
     coef=query('SELECT feature,coefficient FROM coefficients WHERE experiment_id=?',(exp_id,))
     coef=sorted(coef,key=lambda row:abs(row['coefficient']),reverse=True)[:30]
-    return jsonify(id=exp_id,target=e['target_column'],task_type_id=e['task_type_id'],threshold=e['threshold'],
+    saved_features=json.loads(e['features_json'])
+    leaked_factors=[name for name in TARGET_DEPENDENCIES.get(e['target_column'], []) if name in saved_features]
+    config=json.loads(e['preprocessing_json'] or '{}')
+    return jsonify(dataset_id=e['dataset_id'],seed=e['seed'],test_fraction=e['test_fraction'],
+                   val_fraction=e['validation_fraction'],encoding=config.get('encoding', {}),
+                   scaling=config.get('scaling', 'StandardScaler'),
+                   threshold_mode=config.get('threshold_mode', 'manual'),id=exp_id,leaked_factors=leaked_factors,algorithm=e['algorithm'],target=e['target_column'],task_type_id=e['task_type_id'],threshold=e['threshold'],
                    features=json.loads(e['features_json']),metrics=json.loads(e['selected_metrics_json']),hypothesis=e['hypothesis'],
                    coefficients=coef,task_type=(query('SELECT code FROM task_types WHERE id=?',(e['task_type_id'],))[0]['code'] if e['task_type_id'] else 'regression'),
                    splits={r['split']:r['n'] for r in query('SELECT split,COUNT(*) n FROM sample_membership WHERE experiment_id=? GROUP BY split',(exp_id,))})
