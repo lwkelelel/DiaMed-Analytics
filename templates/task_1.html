@@ -1,0 +1,8 @@
+{% extends 'task.html' %}
+{% block title %}Госпитализация — линейная регрессия № 1{% endblock %}
+{% block task_banner %}
+<div class="task-identity task-identity-one"><div class="task-identity-icon">01</div><div><strong>Линейная регрессия № 1 · Ахметова М.Ф.</strong><p>Прогноз времени пребывания пациента в стационаре — от 1 до 14 дней.</p></div><span class="task-identity-tag">Y · time_in_hospital</span></div>
+{% endblock %}
+{% block task_hypothesis_extra %}
+<div class="task-insight"><strong>Особенности первой задачи</strong><p>Модель использует демографию, способ поступления, основной диагноз и историю обращений. Прогнозируемая величина измеряется в днях, а для медицинского планирования учитываются ошибки в днях.</p></div>
+{% endblock %}

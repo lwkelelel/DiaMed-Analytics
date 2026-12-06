@@ -1,0 +1,8 @@
+{% extends 'task.html' %}
+{% block title %}Лаборатория — линейная регрессия № 2{% endblock %}
+{% block task_banner %}
+<div class="task-identity task-identity-two"><div class="task-identity-icon">02</div><div><strong>Линейная регрессия № 2 · Закиров И.И.</strong><p>Прогноз количества лабораторных исследований за госпитализацию.</p></div><span class="task-identity-tag">Y · num_lab_procedures</span></div>
+{% endblock %}
+{% block task_hypothesis_extra %}
+<div class="task-insight"><strong>Особенности второй задачи</strong><p>Дополнительно анализируются вторичный и дополнительный диагнозы (diag_2, diag_3). Целевая величина — количество исследований, поэтому итоговый прогноз отображается целым неотрицательным числом.</p></div>
+{% endblock %}

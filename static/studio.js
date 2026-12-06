@@ -1,0 +1,211 @@
+(()=>{
+'use strict';
+const $=s=>document.querySelector(s), root=$('#studio'); if(!root)return;
+const state={columns:[],targetOptions:{regression:[],classification:[]},datasetId:root.dataset.dataset||'',experimentId:null,taskType:'regression',metrics:[],imbalance:null,sampleLoaded:false,selectedFeatures:[]};
+let datasetLoadToken=0,previewRequestToken=0;
+
+// Обработчик замены регистрируется сразу после инициализации DOM, отдельно от
+// остальной логики конструктора: ошибка в другом виджете не должна отключать кнопку.
+const replaceInput=$('#replace-dataset-file');
+const replaceButton=$('#replace-dataset');
+const replaceStatus=$('#dataset-summary');
+if(replaceInput&&replaceButton&&replaceStatus){
+ replaceInput.addEventListener('change',()=>{
+  const f=replaceInput.files?.[0];
+  if(f)replaceStatus.textContent=`Выбран файл: ${f.name} (${(f.size/1024/1024).toFixed(2)} МБ). Нажмите «Обновить этот датасет».`;
+ });
+ replaceButton.addEventListener('click',async()=>{
+  const file=replaceInput.files?.[0];
+  const datasetId=$('#studio-dataset')?.value||state.datasetId;
+  if(!file){replaceStatus.textContent='Сначала выберите CSV-файл в поле выше.';replaceInput.focus();return;}
+  if(!datasetId){replaceStatus.textContent='Сначала выберите датасет.';return;}
+  if(!file.name.toLowerCase().endsWith('.csv')){replaceStatus.textContent='Выберите файл с расширением .csv.';return;}
+  if(!window.confirm('Заменить содержимое выбранного датасета? Действие доступно только до создания экспериментов.'))return;
+  state.datasetId=datasetId;
+  const form=new FormData();form.append('csv_file',file,file.name);
+  replaceButton.disabled=true;replaceButton.textContent='Загрузка CSV…';
+  replaceStatus.textContent='Загружаю CSV и обновляю записи датасета…';
+  try{
+   const d=await api(`/api/studio/dataset/${encodeURIComponent(datasetId)}/replace`,{method:'POST',body:form});
+   replaceStatus.textContent=`${d.message||'Содержимое датасета обновлено.'} ${d.rows} строк, ${d.columns} столбцов.`;
+   replaceInput.value='';
+   await loadDataset();
+  }catch(e){
+   console.error('Ошибка замены CSV:',e);
+   replaceStatus.textContent=`Не удалось заменить CSV: ${e.message}`;
+  }finally{
+   replaceButton.disabled=false;replaceButton.textContent='Обновить этот датасет';
+  }
+ });
+}
+const escapeHtml=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const metricOptions={regression:[['MAE','MAE — средняя абсолютная ошибка'],['RMSE','RMSE — корень из MSE'],['R2','R² — коэффициент детерминации']],classification:[['Accuracy','Accuracy — доля правильных ответов'],['Precision','Precision — точность положительных прогнозов'],['Recall','Recall — полнота положительного класса'],['F1','F1 — баланс Precision и Recall'],['ROC-AUC','ROC-AUC — площадь под ROC-кривой']]};
+async function api(url,options={}){const r=await fetch(url,options);const contentType=r.headers.get('content-type')||'';let d;if(contentType.includes('application/json')){try{d=await r.json();}catch(_){throw Error(`Сервер вернул повреждённый JSON (HTTP ${r.status}).`);}}else{const body=(await r.text()).slice(0,240).replace(/\s+/g,' ').trim();console.error('Ожидался JSON от API:',url,r.status,body);throw Error(`Сервер вернул не JSON, а HTML/текст (HTTP ${r.status}). Проверьте журнал Flask. ${body?`Ответ: ${body}`:''}`);}if(!r.ok)throw Error(d?.error||d?.message||`Ошибка запроса (HTTP ${r.status})`);return d;}
+function checkedFeatures(){const live=[...document.querySelectorAll('#studio-factors .studio-factor:checked')].map(x=>x.value);state.selectedFeatures=live;return live;}
+function studioPreviewTable(columns,rows,objectRows=true){
+ const head=columns.map(c=>`<th>${escapeHtml(c)}</th>`).join('');
+ const body=rows.map(row=>`<tr>${columns.map((c,i)=>`<td>${escapeHtml(String(objectRows?(row[c]??'—'):(row[i]??'—')))}</td>`).join('')}</tr>`).join('');
+ return `<div class="table-wrap"><table class="data-table processing-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+async function previewStudioPreprocessing(){
+ const button=$('#studio-preview-processing'),holder=$('#studio-processing-preview');
+ const requestToken=++previewRequestToken;
+ const features=checkedFeatures(),target=$('#target-column').value;
+ if(!state.datasetId||!target){holder.innerHTML='<div class="empty">Сначала выберите датасет и целевую переменную.</div>';return;}
+ if(!features.length){holder.innerHTML='<div class="empty">Выберите хотя бы один фактор на этапе «Факторы и гипотезы».</div>';return;}
+ button.disabled=true;holder.innerHTML='<div class="empty">Выполняется предобработка обучающей выборки…</div>';
+ try{
+  const payload={dataset_id:Number(state.datasetId),task_type:state.taskType,target,features,encoding:selectedEncoding(),
+   test_fraction:Number($('#test-fraction').value)/100,val_fraction:Number($('#val-fraction').value)/100,seed:Number($('#seed').value)};
+  const d=await api('/api/studio/preprocessing-preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  if(requestToken!==previewRequestToken)return;
+  const counts=`Обучение: ${d.train_rows.toLocaleString('ru-RU')} · Валидация: ${d.validation_rows.toLocaleString('ru-RU')} · Тест: ${d.test_rows.toLocaleString('ru-RU')}`;
+  holder.innerHTML=`<p class="muted">${escapeHtml(d.message)} ${escapeHtml(counts)}. После обработки: <b>${d.total_columns}</b> столбцов; показаны первые ${d.transformed_columns.length}.</p>
+   ${d.target_mapping&&Object.keys(d.target_mapping).length?`<p class="muted">Кодирование цели: ${Object.entries(d.target_mapping).map(([k,v])=>`${escapeHtml(k)} → ${v}`).join('; ')}</p>`:''}
+   <h4>Исходные данные (до)</h4>${studioPreviewTable(d.original_columns,d.original_rows,true)}
+   <h4>Преобразованные значения (после)</h4>${studioPreviewTable(d.transformed_columns,d.transformed_rows,false)}`;
+ }catch(e){if(requestToken===previewRequestToken)holder.innerHTML=`<div class="empty">${escapeHtml(e.message)}</div>`;}
+ finally{if(requestToken===previewRequestToken)button.disabled=false;}
+}
+function refreshCount(){const n=checkedFeatures().length;$('#factor-count').textContent=`Выбрано: ${n} / 200`;document.querySelectorAll('.studio-factor').forEach(x=>x.disabled=!x.checked&&n>=200);}
+function renderMetrics(){const options=metricOptions[state.taskType];const defaults=state.taskType==='regression'?['MAE']:(state.imbalance?.recommended_metrics||['Accuracy']);
+ const previous=state.metrics.filter(m=>options.some(([code])=>code===m));const selected=previous.length?previous:defaults;state.metrics=selected;
+ $('#metric-select').innerHTML=options.map(([code,label])=>`<label class="metric-choice"><input type="checkbox" value="${code}" ${selected.includes(code)?'checked':''}><span title="${({'MAE':'Средняя абсолютная ошибка в единицах Y. Меньше — лучше; отдельные большие ошибки влияют линейно.','RMSE':'Корень из MSE в исходных единицах Y; сильнее реагирует на большие ошибки и выбросы.','R2':'Доля вариации Y, объяснённая моделью; ближе к 1 — лучше.','Accuracy':'Доля верных прогнозов; может вводить в заблуждение при дисбалансе.','Precision':'Среди прогнозов класса 1 какая доля действительно относится к классу 1.','Recall':'Какую долю реальных объектов класса 1 модель обнаружила.','F1':'Гармоническое среднее Precision и Recall.','ROC-AUC':'Качество ранжирования классов по вероятностям; не зависит от одного порога.'})[code]||label}">${label}</span></label>`).join('');
+ $('#metric-select').querySelectorAll('input').forEach(x=>x.addEventListener('change',()=>state.metrics=[...$('#metric-select').querySelectorAll('input:checked')].map(y=>y.value)));
+ $('#metric-recommendation').textContent=state.taskType==='classification'?(state.imbalance?.recommendation||'Выберите метрики классификации; доступны Accuracy, Precision, Recall, F1 и ROC-AUC.'):'Для регрессии доступны MAE, RMSE и R². MAE даёт среднюю абсолютную ошибку и меньше штрафует отдельные крупные отклонения; RMSE сильнее подчёркивает крупные ошибки. MSE хранится в справочнике как квадратичная ошибка, но не предлагается в выборе по заданному набору метрик.';
+}
+function renderFactors(){
+ const currentlyChecked=[...document.querySelectorAll('#studio-factors .studio-factor:checked')].map(x=>x.value);
+ const selected=new Set([...state.selectedFeatures,...currentlyChecked]);
+ const target=$('#target-column').value;
+ const cols=state.columns.filter(c=>c.name!==target&&!['target','exclude'].includes(c.role));
+ const validNames=new Set(cols.map(c=>c.name));
+ state.selectedFeatures=[...selected].filter(name=>validNames.has(name)).slice(0,200);
+ const selectedNames=new Set(state.selectedFeatures);
+ const cats=cols.filter(c=>c.kind==='categorical'),nums=cols.filter(c=>c.kind!=='categorical');
+ const card=c=>`<label class="factor"><input class="studio-factor" type="checkbox" value="${escapeHtml(c.name)}" ${selectedNames.has(c.name)?'checked':''}><span class="factor-check">✓</span><span class="factor-main"><b>${escapeHtml(c.name)}</b><small>${c.kind==='numeric'?'Числовой':'Категориальный'} · пропуски ${c.missing}% · уникальных ${c.unique}</small>${c.kind==='categorical'?`<select class="factor-encoding" data-factor="${escapeHtml(c.name)}" title="One-Hot: отдельный бинарный столбец для каждой категории. Ordinal: категории получают целочисленные коды; подходит только при осмысленном порядке. Target Encoding: категория заменяется статистикой целевой переменной с кросс-фиттингом."><option value="One-Hot">One-Hot</option><option value="Ordinal">Ordinal</option><option value="Target Encoding">Target Encoding</option></select>`:''}</span></label>`;
+ $('#studio-factors').innerHTML=`<div class="factor-category"><h4>Категориальные признаки (${cats.length})</h4><div class="factor-grid">${cats.map(card).join('')||'<div class="empty">Нет категориальных признаков</div>'}</div></div><div class="factor-category"><h4>Числовые признаки (${nums.length})</h4><div class="factor-grid">${nums.map(card).join('')||'<div class="empty">Нет числовых признаков</div>'}</div></div>`;
+ document.querySelectorAll('.studio-factor').forEach(x=>x.addEventListener('change',()=>{state.selectedFeatures=checkedFeatures();refreshCount();}));refreshCount();
+}
+function selectedEncoding(){const out={};document.querySelectorAll('.factor-encoding').forEach(x=>{if(document.querySelector(`.studio-factor[value="${CSS.escape(x.dataset.factor)}"]`)?.checked)out[x.dataset.factor]=x.value;});return out;}
+async function loadTargetOptions(token=datasetLoadToken){const d=await api(`/api/studio/target-options/${state.datasetId}`);if(token!==datasetLoadToken)return;state.targetOptions=d;state.columns=d.columns;updateTargetList();}
+function syncValidationControls(){const isReg=state.taskType==='regression';$('#validation-field').hidden=isReg;$('#validation-tab').hidden=isReg;$('#validation-share').hidden=isReg;$('#split-val').hidden=isReg;$('#val-fraction').disabled=isReg;}
+function updateTargetList(){const isReg=state.taskType==='regression';syncValidationControls();const list=state.targetOptions[state.taskType]||[];const previous=$('#target-column').value;$('#target-column').innerHTML=list.map(c=>`<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')||'<option value="">Нет подходящих целевых признаков</option>';if(list.includes(previous))$('#target-column').value=previous;
+ $('#model-description').textContent=state.taskType==='classification'?'Модель: логистическая регрессия (LogisticRegression), class_weight=balanced. Она выдаёт вероятность класса 1, после чего применяется порог классификации.':'Модель: линейная регрессия (LinearRegression). Она прогнозирует числовое значение целевого признака.';
+ $('#target-help').textContent=state.taskType==='classification'?'Доступны столбцы любого типа ровно с двумя фактическими значениями. Они автоматически кодируются как 0 и 1; соответствие и количество объектов каждого класса указаны в списке. Для очень редкого класса разбиение и обучение могут быть невозможны.':'Линейная регрессия доступна для числовых признаков. Категориальные столбцы и бинарные метки исключены из списка Y.';
+ $('#excluded-columns').textContent='';$('#excluded-columns').hidden=true;renderFactors();if(state.taskType==='classification'){ $('#threshold-settings').hidden=false;$('#regression-metric-help').hidden=true;renderMetrics();checkImbalance();}else{$('#threshold-settings').hidden=true;$('#regression-metric-help').hidden=false;state.imbalance=null;$('#imbalance-panel').hidden=true;renderMetrics();}}
+async function checkImbalance(){const target=$('#target-column').value;if(!target)return;try{const d=await api('/api/studio/imbalance',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dataset_id:Number(state.datasetId),target})});state.imbalance=d.imbalance;state.metrics=[];$('#imbalance-panel').hidden=false;$('#imbalance-panel').innerHTML=`<b>Проверка дисбаланса классов</b><p>Кодирование цели: ${Object.entries(d.target_mapping||{}).map(([label,value])=>`${escapeHtml(label)} → ${value}`).join('; ')}</p><p>Класс 0: ${d.imbalance.counts['0'].toLocaleString('ru-RU')} · Класс 1: ${d.imbalance.counts['1'].toLocaleString('ru-RU')}</p><p>Отношение большинства к меньшинству: ${d.imbalance.ratio}:1 · доля меньшего класса: ${d.imbalance.minority_share}%</p><strong>${d.imbalance.imbalanced?'Обнаружен дисбаланс (отношение ≥ 1,5:1).':'Существенный дисбаланс не обнаружен.'}</strong><p>${escapeHtml(d.imbalance.recommendation||'')}</p>`;renderMetrics();}catch(e){$('#imbalance-panel').hidden=false;$('#imbalance-panel').textContent=e.message;}}
+function histogramSvg(item){const bins=item.histogram||[];if(!bins.length)return '<p class="chart-empty">Нет данных для гистограммы</p>';const max=Math.max(1,...bins.map(x=>x.count));const w=520,h=190,left=34,bottom=34,top=12,plotH=h-top-bottom,barW=(w-left-12)/bins.length;return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Гистограмма ${escapeHtml(item.name)}"><line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#9aa9bd"/><line x1="${left}" y1="${h-bottom}" x2="${w-8}" y2="${h-bottom}" stroke="#9aa9bd"/>${bins.map((b,i)=>{const bh=b.count/max*plotH,x=left+i*barW+2;return `<rect x="${x}" y="${h-bottom-bh}" width="${Math.max(2,barW-4)}" height="${bh}" rx="3" fill="#6485df"><title>${escapeHtml(b.label)}: ${b.count}</title></rect>`}).join('')}<text x="${left}" y="${h-10}" font-size="10" fill="#718099">${escapeHtml(String(item.min??''))}</text><text x="${w-10}" y="${h-10}" text-anchor="end" font-size="10" fill="#718099">${escapeHtml(String(item.max??''))}</text></svg>`;}
+function categorySvg(item){const entries=Object.entries(item.top_values||{}).slice(0,8);if(!entries.length)return '<p class="chart-empty">Нет категорий для отображения</p>';const max=Math.max(1,...entries.map(x=>x[1]));return `<div class="category-bars">${entries.map(([name,count])=>`<div class="category-bar-row"><span title="${escapeHtml(name)}">${escapeHtml(name)}</span><div><i style="width:${count/max*100}%"></i></div><b>${count}</b></div>`).join('')}</div>`;}
+function correlationSvg(correlation){const names=correlation?.columns||[],values=correlation?.values||[];if(!names.length)return '<p class="chart-empty">Недостаточно числовых факторов</p>';const cell=Math.max(30,Math.min(48,500/names.length)),left=130,top=12,w=left+cell*names.length+8,h=top+cell*names.length+8;return `<div class="correlation-scroll"><svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Матрица корреляций">${names.map((name,i)=>`<text x="${left-8}" y="${top+i*cell+cell*.62}" text-anchor="end" font-size="${names.length>7?9:10}" fill="#60738e">${escapeHtml(name.length>18?name.slice(0,16)+'…':name)}</text>`).join('')}${values.map((row,i)=>row.map((v,j)=>{const value=Number(v)||0;const opacity=Math.abs(value);const fill=value>=0?`rgba(66,103,217,${.12+opacity*.78})`:`rgba(224,112,112,${.12+opacity*.78})`;return `<rect x="${left+j*cell}" y="${top+i*cell}" width="${cell-2}" height="${cell-2}" rx="3" fill="${fill}"><title>${escapeHtml(names[i])} × ${escapeHtml(names[j])}: ${v??'нет данных'}</title></rect><text x="${left+j*cell+cell/2}" y="${top+i*cell+cell*.62}" text-anchor="middle" font-size="9" fill="${opacity>.55?'white':'#34445d'}">${v===null?'—':Number(v).toFixed(2)}</text>`}).join('')).join('')}</svg></div>`;}
+function renderDataAnalysis(d){const nums=d.summaries.filter(x=>x.kind==='numeric').slice(0,6),cats=d.summaries.filter(x=>x.kind==='categorical').slice(0,4);$('#data-analysis').innerHTML=`<div class="analysis-intro">Графики построены по загруженному датасету. Для наглядности показаны до 6 числовых и до 4 категориальных признаков; корреляционная матрица ограничена 10 числовыми признаками.</div><div class="analysis-chart-grid">${nums.map(x=>`<article class="analysis-chart-card"><div class="analysis-chart-title"><b>Распределение: ${escapeHtml(x.name)}</b><small>Гистограмма · ${x.unique} уникальных значений</small></div>${histogramSvg(x)}</article>`).join('')||'<div class="analysis-chart-card">Нет числовых признаков для гистограмм</div>'}${cats.map(x=>`<article class="analysis-chart-card"><div class="analysis-chart-title"><b>Частоты: ${escapeHtml(x.name)}</b><small>Наиболее частые категории</small></div>${categorySvg(x)}</article>`).join('')}</div><article class="analysis-chart-card correlation-card"><div class="analysis-chart-title"><b>Корреляционная матрица числовых признаков</b><small>Коэффициент Пирсона: от −1 до +1</small></div>${correlationSvg(d.correlation)}</article>`;}
+async function loadDataset(){const token=++datasetLoadToken;state.datasetId=$('#studio-dataset').value;if(!state.datasetId){$('#dataset-summary').textContent='Сначала импортируйте CSV на главной странице.';return;}try{const d=await api(`/api/studio/dataset/${state.datasetId}`);if(token!==datasetLoadToken)return;$('#dataset-summary').innerHTML=`<b>${escapeHtml(d.dataset.name)}</b> · ${d.dataset.rows.toLocaleString('ru-RU')} строк · ${d.columns.length} факторов. Типы данных проверены по фактическим значениям.${(d.type_warnings||[]).map(w=>`<div class="notice warning" style="margin-top:10px">${escapeHtml(w.message)}</div>`).join('')}`;
+ const columnRows=(items)=>items.map(c=>`<tr><td>${escapeHtml(c.name)}</td><td>${c.missing}%</td><td>${c.unique}</td><td><select class="column-type-select" size="1" data-column="${escapeHtml(c.name)}"><option value="categorical" ${c.kind==='categorical'?'selected':''}>Категориальный</option><option value="numeric" ${c.kind==='numeric'?'selected':''}>Числовой</option></select></td><td><select class="column-role-select" size="1" data-column="${escapeHtml(c.name)}"><option value="auto" ${c.role==='auto'?'selected':''}>Авто</option><option value="feature" ${c.role==='feature'?'selected':''}>Фактор X</option><option value="target" ${c.role==='target'?'selected':''}>Целевой Y</option><option value="exclude" ${c.role==='exclude'?'selected':''}>Исключить</option></select></td></tr>`).join('');
+ $('#dataset-columns').innerHTML=`<div class="column-groups"><div><h4>Категориальные признаки</h4><table><thead><tr><th>Столбец</th><th>Пропуски</th><th>Уникальных</th><th>Тип данных</th><th>Роль</th></tr></thead><tbody>${columnRows(d.columns.filter(c=>c.kind==='categorical'))}</tbody></table></div><div><h4>Числовые признаки</h4><table><thead><tr><th>Столбец</th><th>Пропуски</th><th>Уникальных</th><th>Тип данных</th><th>Роль</th></tr></thead><tbody>${columnRows(d.columns.filter(c=>c.kind==='numeric'))}</tbody></table></div></div><p class="help-text">Тип данных задаёт способ предобработки. Роль задаёт назначение столбца: «Авто» — система определит допустимость, «Фактор X» — только фактор, «Целевой Y» — кандидат в целевые переменные, «Исключить» — не использовать в эксперименте. Если хотя бы один столбец отмечен как Y, список целей ограничивается такими столбцами.</p>`;
+ document.querySelectorAll('.column-type-select').forEach(sel=>sel.addEventListener('change',async()=>{sel.disabled=true;try{const result=await api(`/api/studio/dataset/${state.datasetId}/column-type`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({column:sel.dataset.column,data_type:sel.value})});if(result.warning)alert(result.message);await loadDataset();}catch(e){alert(e.message);sel.disabled=false;}}));
+ document.querySelectorAll('.column-role-select').forEach(sel=>sel.addEventListener('change',async()=>{sel.disabled=true;try{await api(`/api/studio/dataset/${state.datasetId}/column-role`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({column:sel.dataset.column,role:sel.value})});await loadDataset();}catch(e){alert(e.message);sel.disabled=false;}}));
+ renderDataAnalysis(d);
+ const cols=Object.keys(d.preview[0]||{});$('#dataset-preview').innerHTML=`<p class="muted studio-note">Предпросмотр первых ${d.preview.length} строк из CSV</p><table><thead><tr>${cols.map(c=>`<th>${escapeHtml(c)}</th>`).join('')}</tr></thead><tbody>${d.preview.map(row=>`<tr>${cols.map(c=>`<td>${escapeHtml(row[c]??'—')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+ await loadTargetOptions(token);}catch(e){if(token===datasetLoadToken)$('#dataset-summary').textContent=e.message;}}
+function updateSplit(){const t=Number($('#test-fraction').value),v=state.taskType==='classification'?Number($('#val-fraction').value):0,tr=100-t-v;if(tr<=0)return;$('#split-train').style.width=tr+'%';$('#split-val').style.width=v+'%';$('#split-test').style.width=t+'%';$('#train-share').textContent=tr+'%';$('#val-share').textContent=v+'%';$('#test-share').textContent=t+'%';}
+function factorScatter(points,xLabel){
+ const rows=(points||[]).filter(p=>Number.isFinite(Number(p.x))&&Number.isFinite(Number(p.y)));
+ if(!rows.length)return '<div class="empty">Нет числового фактора для диаграммы рассеяния. Выберите хотя бы один числовой фактор X.</div>';
+ const sampled=rows.length>900?rows.filter((_,i)=>i%Math.ceil(rows.length/900)===0).slice(0,900):rows;
+ let xmin=Math.min(...sampled.map(p=>Number(p.x))),xmax=Math.max(...sampled.map(p=>Number(p.x))),ymin=Math.min(...sampled.map(p=>Number(p.y))),ymax=Math.max(...sampled.map(p=>Number(p.y)));
+ if(xmin===xmax){xmin-=1;xmax+=1;}if(ymin===ymax){ymin-=1;ymax+=1;}
+ const W=740,H=350,L=68,R=24,T=22,B=56,px=v=>L+(v-xmin)/(xmax-xmin)*(W-L-R),py=v=>H-B-(v-ymin)/(ymax-ymin)*(H-T-B);
+ let svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Диаграмма рассеяния ${escapeHtml(xLabel)} и целевой переменной">`;
+ for(let i=0;i<=4;i++){const xv=xmin+(xmax-xmin)*i/4,yv=ymax-(ymax-ymin)*i/4,x=px(xv),y=py(yv);svg+=`<line x1="${L}" y1="${y}" x2="${W-R}" y2="${y}" stroke="#e8eff9"/><text x="${L-10}" y="${y+4}" text-anchor="end" font-size="11" fill="#74839d">${yv.toFixed(1)}</text><text x="${x}" y="${H-B+20}" text-anchor="middle" font-size="11" fill="#74839d">${xv.toFixed(1)}</text>`;}
+ svg+=sampled.map(p=>`<circle cx="${px(Number(p.x)).toFixed(2)}" cy="${py(Number(p.y)).toFixed(2)}" r="3" fill="#6287ec" fill-opacity=".4"><title>X: ${Number(p.x).toFixed(3)} · Y: ${Number(p.y).toFixed(3)}</title></circle>`).join('');
+ svg+=`<text x="${(L+W-R)/2}" y="${H-7}" text-anchor="middle" font-size="12" fill="#647893">${escapeHtml(xLabel)}</text><text transform="translate(16 ${(T+H-B)/2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#647893">Целевое значение Y</text></svg>`;
+ return `<p class="caption">Показано наблюдений: ${sampled.length.toLocaleString('ru-RU')}</p>${svg}`;
+}
+function regressionScatter(points){
+ const rows=(points||[]).filter(p=>Number.isFinite(Number(p.actual))&&Number.isFinite(Number(p.predicted)));
+ if(!rows.length)return '<div class="empty">Нет точек тестовой выборки для диаграммы рассеяния.</div>';
+ const sampled=rows.length>1000?rows.filter((_,i)=>i%Math.ceil(rows.length/1000)===0).slice(0,1000):rows;
+ let lo=Math.min(...sampled.map(p=>Math.min(Number(p.actual),Number(p.predicted))));
+ let hi=Math.max(...sampled.map(p=>Math.max(Number(p.actual),Number(p.predicted))));
+ if(lo===hi){lo-=1;hi+=1;} const pad=(hi-lo)*.06;lo-=pad;hi+=pad;
+ const W=740,H=360,L=68,R=24,T=22,B=58,px=v=>L+(v-lo)/(hi-lo)*(W-L-R),py=v=>H-B-(v-lo)/(hi-lo)*(H-T-B);
+ let svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Диаграмма рассеяния фактических и прогнозируемых значений">`;
+ for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,x=px(v),y=py(v);svg+=`<line x1="${L}" y1="${y}" x2="${W-R}" y2="${y}" stroke="#e8eff9"/><line x1="${x}" y1="${T}" x2="${x}" y2="${H-B}" stroke="#f0f3f8"/><text x="${L-10}" y="${y+4}" text-anchor="end" font-size="11" fill="#74839d">${v.toFixed(1)}</text><text x="${x}" y="${H-B+20}" text-anchor="middle" font-size="11" fill="#74839d">${v.toFixed(1)}</text>`;}
+ svg+=`<line x1="${px(lo)}" y1="${py(lo)}" x2="${px(hi)}" y2="${py(hi)}" stroke="#0caa98" stroke-width="2" stroke-dasharray="7 5"/>`;
+ svg+=sampled.map(p=>`<circle cx="${px(Number(p.actual)).toFixed(2)}" cy="${py(Number(p.predicted)).toFixed(2)}" r="3" fill="#6287ec" fill-opacity=".42"><title>Факт: ${Number(p.actual).toFixed(3)} · Прогноз: ${Number(p.predicted).toFixed(3)}</title></circle>`).join('');
+ svg+=`<text x="${(L+W-R)/2}" y="${H-8}" text-anchor="middle" font-size="12" fill="#647893">Фактическое значение</text><text transform="translate(16 ${(T+H-B)/2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#647893">Прогноз модели</text></svg>`;
+ return `<div class="scatter-legend"><span><i></i> Тестовые наблюдения (${sampled.length.toLocaleString('ru-RU')})</span><span class="ideal-line">— Идеальный прогноз</span></div>${svg}`;
+}
+async function train(){const features=checkedFeatures(),target=$('#target-column').value;if(!target)return alert('Выберите целевую переменную.');if(!features.length)return alert('Выберите хотя бы один фактор.');if(features.length>200)return alert('Максимум 200 факторов.');if(!state.metrics.length)return alert('Выберите хотя бы одну метрику.');
+ const btn=$('#run-experiment');btn.disabled=true;$('#train-status').textContent='Формирование выборок и обучение модели…';$('#results-panel').hidden=true;
+ try{const mode=document.querySelector('input[name="threshold-mode"]:checked')?.value||'auto';const cfg={dataset_id:Number(state.datasetId),task_type:state.taskType,target,features,metrics:state.metrics,test_fraction:Number($('#test-fraction').value)/100,val_fraction:state.taskType==='classification'?Number($('#val-fraction').value)/100:0,encoding:selectedEncoding(),seed:Number($('#seed').value),threshold:Number($('#threshold').value),threshold_mode:mode,hypothesis:$('#hypothesis').value};
+ const d=await api('/api/studio/train',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});state.experimentId=d.id;$('#results-panel').hidden=false;$('#experiment-id').textContent='Эксперимент №'+d.id;$('#result-summary').textContent=d.message+' Модель: '+d.model_name+'. Цель: '+d.target+'. Факторы: '+features.length+'.';$('#result-hypothesis').innerHTML=`<div class="result-details"><div class="result-detail hypothesis-detail"><span class="result-detail-label">Гипотеза</span><div class="result-detail-value">${escapeHtml(d.hypothesis||'Не задана пользователем.')}</div></div><div class="result-detail-grid"><div class="result-detail"><span class="result-detail-label">Модель</span><div class="result-detail-value">${escapeHtml(d.model_name||'—')}</div></div><div class="result-detail"><span class="result-detail-label">Тип задачи</span><div class="result-detail-value">${d.task_type==='regression'?'Линейная регрессия':'Бинарная классификация'}</div></div><div class="result-detail"><span class="result-detail-label">Целевая переменная</span><div class="result-detail-value result-code">${escapeHtml(d.target||'—')}</div></div><div class="result-detail"><span class="result-detail-label">Факторы · ${d.features.length}</span><div class="result-detail-value result-code">${d.features.map(escapeHtml).join(', ')}</div></div></div><div class="result-detail preprocessing-detail"><span class="result-detail-label">Предобработка данных</span><div class="result-detail-value">${escapeHtml(d.preprocessing||'—')}</div></div></div>`;
+ $('#result-metrics').innerHTML=`<div class="sample-overview">${Object.entries(d.counts).filter(([k,v])=>v>0).map(([k,v])=>`<div><b>${v.toLocaleString('ru-RU')}</b><small>${({train:'Обучающих',validation:'Валидационных',test:'Тестовых'})[k]} строк</small></div>`).join('')}</div>`+Object.entries(d.metrics).map(([split,metrics])=>`<div class="panel metric-split"><h4>${({train:'Обучающая',validation:'Валидационная',test:'Тестовая'})[split]} · ${d.counts[split]} строк</h4><div class="metric-grid">${Object.entries(metrics).filter(([k])=>k!=='confusion_matrix').map(([k,v])=>`<div class="metric-item"><small>${k}</small><strong>${v===null?'—':Number(v).toFixed(4)}</strong></div>`).join('')}</div>${metrics.confusion_matrix?`<p class="muted">Матрица ошибок: TN ${metrics.confusion_matrix.tn} · FP ${metrics.confusion_matrix.fp} · FN ${metrics.confusion_matrix.fn} · TP ${metrics.confusion_matrix.tp}</p>`:''}</div>`).join('');
+ syncValidationControls();
+ $('#regression-scatter-panel').hidden=state.taskType!=='regression';
+ $('#regression-factor-scatter-panel').hidden=state.taskType!=='regression';
+ if(state.taskType==='regression'){
+   $('#regression-scatter').innerHTML=regressionScatter(d.test_scatter||[]);
+   const factorPlot=d.factor_scatter||{};
+   $('#regression-factor-scatter').innerHTML=factorScatter(factorPlot.points||[],factorPlot.feature||'Числовой фактор X');
+ }
+ $('#result-imbalance').innerHTML=d.imbalance?`<p class="info-strip">Дисбаланс: ${d.imbalance.ratio}:1; доля меньшего класса ${d.imbalance.minority_share}%.</p>`:'';
+ $('#threshold-result').innerHTML=d.threshold!==null?`<p class="info-strip"><b>Порог классификации: ${d.threshold.toFixed(2)}</b> — ${d.threshold_mode==='auto'?(d.threshold_tuned?'подобран на валидационной выборке по F1':'оставлен 0.50, так как валидационная выборка не сформирована'):'задан пользователем вручную'} и применён при расчёте метрик.</p>`:'';
+ $('#train-status').textContent='Сохранено в SQLite. Ниже можно открыть каждую выборку.';await loadSamples('train');showStep(3);$('#results-panel').scrollIntoView({behavior:'smooth',block:'start'});
+ }catch(e){$('#train-status').textContent=e.message;alert(e.message);}finally{btn.disabled=false;}}
+async function loadSamples(split,page=1){if(!state.experimentId)return;if(split==='validation'&&state.taskType==='regression'){split='train';page=1;}state.sampleSplit=split;state.samplePage=page;$('#save-sample').disabled=true;document.querySelectorAll('[data-split]').forEach(b=>b.classList.toggle('active',b.dataset.split===split));$('#sample-summary').textContent='Загрузка сохранённой выборки из SQLite…';$('#sample-table').innerHTML='<div class="empty">Чтение записей…</div>';try{const d=await api(`/api/studio/experiment/${state.experimentId}/samples?split=${split}&page=${page}&per_page=50`);state.sampleLoaded=true;$('#save-sample').disabled=false;$('#sample-summary').textContent=`${({train:'Обучающая',validation:'Валидационная',test:'Тестовая'})[split]} выборка: ${d.count.toLocaleString('ru-RU')} строк в SQLite. Показаны записи ${d.count?((d.page-1)*d.per_page+1):0}–${Math.min(d.page*d.per_page,d.count)} из ${d.count}.`;const cols=Object.keys(d.rows[0]||{});$('#sample-table').innerHTML=d.rows.length?`<table><thead><tr>${cols.map(c=>`<th>${escapeHtml(c)}</th>`).join('')}</tr></thead><tbody>${d.rows.map(r=>`<tr>${cols.map(c=>`<td>${escapeHtml(r[c]??'—')}</td>`).join('')}</tr>`).join('')}</tbody></table>`:'<div class="empty">В этой выборке нет строк.</div>';$('#save-sample').onclick=()=>{location.href=`/api/studio/experiment/${state.experimentId}/samples.csv?split=${split}`;};$('#sample-pagination').innerHTML=`<button class="btn outline" id="sample-prev" ${d.page<=1?'disabled':''}>← Назад</button><span class="muted">Страница ${d.page} из ${d.pages}</span><button class="btn outline" id="sample-next" ${d.page>=d.pages?'disabled':''}>Вперёд →</button>`;$('#sample-prev').onclick=()=>loadSamples(split,d.page-1);$('#sample-next').onclick=()=>loadSamples(split,d.page+1);}catch(e){state.sampleLoaded=false;$('#sample-summary').textContent='Не удалось загрузить сохранённую выборку: '+e.message;$('#sample-table').innerHTML='<div class="empty">Проверьте подключение к серверу и наличие сохранённых строк в SQLite.</div>';}}
+async function loadStudioInterpretation(){
+ if(!state.experimentId)return;
+ const coefBox=$('#studio-coefficients'),recordSelect=$('#studio-predict-record'),predictButton=$('#studio-predict-button');
+ coefBox.innerHTML='<div class="empty">Загрузка коэффициентов…</div>';
+ $('#studio-predict-output').innerHTML='<div class="empty">Выберите запись и рассчитайте прогноз.</div>';
+ predictButton.disabled=true;
+ try{
+  const d=await api(`/api/studio/experiment/${state.experimentId}`);
+  const rows=d.coefficients||[];
+  if(!rows.length)coefBox.innerHTML='<div class="empty">Для этой модели коэффициенты или важности факторов недоступны.</div>';
+  else{
+   const max=Math.max(1e-12,...rows.map(x=>Math.abs(Number(x.coefficient)||0)));
+   coefBox.innerHTML=`<div class="coefficient-list">${rows.slice(0,20).map(x=>{const v=Number(x.coefficient)||0;const width=Math.abs(v)/max*100;return `<div class="coefficient-row"><div class="coefficient-label" title="${escapeHtml(x.feature)}">${escapeHtml(x.feature)}</div><div class="coefficient-track"><i style="width:${width}%"></i></div><b>${v.toFixed(4)}</b></div>`}).join('')}</div>`;
+  }
+  const records=await api(`/api/studio/experiment/${state.experimentId}/records`);
+  recordSelect.innerHTML='<option value="">Выберите запись</option>'+records.records.map(r=>`<option value="${escapeHtml(r.id)}">${escapeHtml(r.id)}${r.target!==null?` · Y=${escapeHtml(r.target)}`:''}</option>`).join('');
+  predictButton.disabled=false;
+ }catch(e){coefBox.innerHTML=`<div class="empty">${escapeHtml(e.message)}</div>`;recordSelect.innerHTML='<option value="">Не удалось загрузить записи</option>';}
+}
+$('#studio-predict-button').addEventListener('click',async()=>{
+ const encounterId=$('#studio-predict-record').value,button=$('#studio-predict-button'),out=$('#studio-predict-output');
+ if(!state.experimentId||!encounterId){out.innerHTML='<div class="empty">Выберите запись для проверки прогноза.</div>';return;}
+ button.disabled=true;out.innerHTML='<div class="empty">Вычисление прогноза…</div>';
+ try{
+  const d=await api(`/api/studio/experiment/${state.experimentId}/predict`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({encounter_id:encounterId})});
+  const classification=Object.prototype.hasOwnProperty.call(d,'predicted_class');
+  out.innerHTML=`<div class="prediction-result"><div><small>${classification?'Предсказанный класс':'Прогноз модели'}</small><strong>${classification?d.predicted_class:Number(d.prediction).toFixed(4)}</strong></div>${classification?`<p>Вероятность класса 1: <b>${(d.probability_class_1*100).toFixed(2)}%</b> · порог: ${d.threshold.toFixed(2)}</p>`:''}<p>Фактическое значение Y: <b>${escapeHtml(d.actual??'не указано')}</b></p><p>Запись: <b>${escapeHtml(d.encounter_id)}</b></p><details><summary>Значения факторов</summary><div class="prediction-features">${Object.entries(d.features).map(([k,v])=>`<div><span>${escapeHtml(k)}</span><b>${escapeHtml(v??'—')}</b></div>`).join('')}</div></details></div>`;
+ }catch(e){out.innerHTML=`<div class="empty">Ошибка прогноза: ${escapeHtml(e.message)}</div>`;}
+ finally{button.disabled=false;}
+});
+
+const studioGuides=[
+ ['Изучение данных','Изучите структуру датасета, типы столбцов, пропуски и распределения признаков.'],
+ ['Факторы и гипотезы','Выберите тип задачи, целевой признак, факторы и сформулируйте исследовательскую гипотезу.'],
+ ['Создание модели','Настройте разбиение данных, параметры обучения и набор метрик, затем запустите эксперимент.'],
+ ['Оценка качества','Изучите результаты обучения, метрики и графики качества модели.'],
+ ['Интерпретация','Изучите коэффициенты факторов, проверьте прогноз на отдельной записи и просмотрите сохранённые выборки.']
+];
+function showStep(n){
+ n=Math.max(0,Math.min(4,n));
+ document.querySelectorAll('[data-step-panel]').forEach(x=>{x.hidden=Number(x.dataset.stepPanel)!==n;});
+ document.querySelectorAll('.studio-steps [data-step]').forEach(x=>{const active=Number(x.dataset.step)===n;x.classList.toggle('active',active);x.setAttribute('aria-selected',active?'true':'false');});
+ $('#studio-guide-title').textContent=studioGuides[n][0];$('#studio-guide-text').textContent=studioGuides[n][1];
+ $('#studio-step-count').textContent=`0${n+1} / 05`;$('#studio-progress-fill').style.width=`${(n+1)*20}%`;
+ $('#bottom-indicator').textContent=`Этап ${n+1} из 5`;$('#prev-step').disabled=n===0;$('#next-step').disabled=n===4;
+ if(n===2){
+  // Предпросмотр запускается автоматически при входе в этап модели: пользователю
+  // не нужно повторно выбирать цель/факторы или искать кнопку.
+  previewStudioPreprocessing();
+ }
+ if(n===4&&state.experimentId){loadStudioInterpretation();if(!state.sampleLoaded)loadSamples('train');}
+}
+document.querySelectorAll('.studio-steps [data-step]').forEach(b=>b.addEventListener('click',()=>showStep(Number(b.dataset.step))));$('#toggle-analysis').addEventListener('click',()=>{const el=$('#data-analysis');el.hidden=!el.hidden;$('#toggle-analysis').textContent=el.hidden?'Показать анализ данных':'Скрыть анализ данных';});$('#data-analysis').hidden=false;showStep(0);
+$('#task-type').addEventListener('change',()=>{state.taskType=$('#task-type').value;syncValidationControls();updateTargetList();updateSplit();});$('#target-column').addEventListener('change',()=>{renderFactors();if(state.taskType==='classification')checkImbalance();});$('#studio-dataset').addEventListener('change',()=>{state.selectedFeatures=[];$('#studio-processing-preview').innerHTML='<div class="empty">Выберите цель и факторы, затем перейдите к созданию модели.</div>';loadDataset();});$('#reload-dataset').addEventListener('click',loadDataset);$('#select-all-factors').addEventListener('click',()=>{const boxes=[...document.querySelectorAll('#studio-factors .studio-factor')];boxes.forEach(x=>{if(!x.disabled)x.checked=true;});state.selectedFeatures=checkedFeatures();refreshCount();if(boxes.length>200)$('#factor-count').textContent=`Выбрано: ${checkedFeatures().length} / 200 (доступны первые 200)`;});$('#clear-factors').addEventListener('click',()=>{document.querySelectorAll('#studio-factors .studio-factor').forEach(x=>x.checked=false);state.selectedFeatures=[];refreshCount();});$('#test-fraction').addEventListener('input',updateSplit);$('#val-fraction').addEventListener('input',updateSplit);$('#threshold').addEventListener('input',()=>$('#threshold-value').textContent=Number($('#threshold').value).toFixed(2));document.querySelectorAll('input[name="threshold-mode"]').forEach(x=>x.addEventListener('change',()=>$('#threshold').disabled=x.value==='auto'&&x.checked));$('#run-experiment').addEventListener('click',train);$('#studio-preview-processing').addEventListener('click',previewStudioPreprocessing);$('#prev-step').addEventListener('click',()=>showStep(Number(document.querySelector('.studio-steps [data-step].active')?.dataset.step||0)-1));$('#next-step').addEventListener('click',()=>showStep(Number(document.querySelector('.studio-steps [data-step].active')?.dataset.step||0)+1));document.querySelectorAll('[data-split]').forEach(b=>b.addEventListener('click',()=>loadSamples(b.dataset.split)));syncValidationControls();updateSplit();$('#threshold').disabled=true;if(state.datasetId)loadDataset();
+})();

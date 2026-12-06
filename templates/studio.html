@@ -1,0 +1,88 @@
+{% extends 'base.html' %}
+{% block title %}Универсальный конструктор экспериментов — DiaMed{% endblock %}
+{% block crumb %}Универсальный конструктор экспериментов{% endblock %}
+{% block body %}
+<div id="studio" data-dataset="{{ dataset.id if dataset else '' }}">
+  <a class="back-link" href="{{ url_for('home') }}">← Обзор проекта</a>
+  <div class="work-heading"><div><span class="eyebrow">УНИВЕРСАЛЬНЫЙ КОНСТРУКТОР МОДЕЛЕЙ</span><h1>Настройка эксперимента</h1><p>Выберите датасет, тип задачи, целевой признак и факторы. Система проверит данные, сформирует необходимые выборки и сохранит их в SQLite.</p></div></div>
+  <nav class="studio-steps stepper" role="tablist" aria-label="Этапы эксперимента">
+    <button class="studio-step-tab step active" type="button" role="tab" aria-selected="true" data-step="0"><span class="step-number">01</span><span>Изучение данных</span></button>
+    <button class="studio-step-tab step" type="button" role="tab" aria-selected="false" data-step="1"><span class="step-number">02</span><span>Факторы и гипотезы</span></button>
+    <button class="studio-step-tab step" type="button" role="tab" aria-selected="false" data-step="2"><span class="step-number">03</span><span>Создание модели</span></button>
+    <button class="studio-step-tab step" type="button" role="tab" aria-selected="false" data-step="3"><span class="step-number">04</span><span>Оценка качества</span></button>
+    <button class="studio-step-tab step" type="button" role="tab" aria-selected="false" data-step="4"><span class="step-number">05</span><span>Интерпретация</span></button>
+  </nav>
+  <div class="progress-line"><span id="studio-progress-fill"></span></div>
+  <div class="step-guide"><span class="guide-icon">✦</span><div><strong id="studio-guide-title">Изучение данных</strong><p id="studio-guide-text">Изучите структуру датасета, типы столбцов, пропуски и распределения признаков.</p></div><span id="studio-step-count">01 / 05</span></div>
+  <section class="studio-step" data-step-panel="0"><div class="panel studio-panel">
+    <div class="panel-header"><div><h3>1. Изучение данных</h3><p class="muted">Можно использовать исходный набор или загрузить новый CSV на главной странице.</p></div><span class="pill">SQLite</span></div>
+    <div class="studio-row"><label>Активный датасет<select id="studio-dataset" class="select">{% for d in datasets %}<option value="{{ d.id }}" {% if dataset and d.id==dataset.id %}selected{% endif %}>№{{ d.id }} · {{ d.name }} ({{ d.row_count }} строк)</option>{% endfor %}</select></label><button class="btn outline" id="reload-dataset" type="button">Обновить структуру ↻</button></div>
+    <div class="studio-row dataset-update-row"><label>Заменить содержимое выбранного датасета (CSV)<input type="file" id="replace-dataset-file" accept=".csv,text/csv" class="input"></label><button class="btn outline" id="replace-dataset" type="button">Обновить этот датасет</button></div>
+    <p class="help-text">Замена доступна, пока по датасету не созданы эксперименты. Если эксперименты уже есть, загрузите CSV как новый датасет — история результатов останется доступной.</p>
+    <div id="dataset-summary" class="info-strip">Загрузка структуры датасета…</div>
+    <div class="table-wrap" id="dataset-columns"></div>
+    <div class="studio-actions"><button class="btn outline" id="toggle-analysis" type="button">Скрыть анализ данных</button></div><div id="data-analysis" class="data-analysis"></div>
+    <div class="table-wrap" id="dataset-preview"></div>
+  </div></section>
+  <section class="studio-step" data-step-panel="1"><div class="panel studio-panel">
+    <div class="panel-header"><div><h3>2. Факторы и гипотезы</h3><p class="muted">Доступность целевых признаков зависит от типа задачи.</p></div></div>
+    <div class="studio-two">
+      <label>Тип решаемой задачи<select id="task-type" class="select"><option value="regression">Линейная регрессия</option><option value="classification">Классификация (0 / 1)</option></select></label>
+      <label>Целевой признак Y<select id="target-column" class="select"><option value="">Сначала выберите тип задачи</option></select></label>
+    </div>
+    <div id="target-help" class="info-strip">Регрессия: числовая целевая переменная. Классификация: только категориальные столбцы с фактическими метками 0 и 1. Текстовые категории Male/Female или Yes/No не допускаются без предварительного преобразования в датасете.</div>
+    <div id="excluded-columns" class="muted studio-note"></div>
+    <div id="imbalance-panel" class="imbalance-panel" hidden></div>
+  </div>
+  <div class="panel studio-panel">
+    <div class="panel-header"><div><h3>Факторы и исследовательская гипотеза</h3><p class="muted">Датасет может содержать любое количество факторов; для одного эксперимента можно выбрать не более 200. Целевая переменная исключается из списка X.</p></div><div class="inline-actions"><button class="btn subtle" id="select-all-factors" type="button">Выбрать все</button><button class="btn subtle" id="clear-factors" type="button">Снять выбор</button></div></div>
+    <h4>Категориальные признаки</h4><p class="help-text">Для категориальных факторов выберите способ кодирования: One-Hot создаёт отдельные бинарные столбцы; Ordinal присваивает категориям целочисленные коды и подходит при осмысленном порядке; Target Encoding заменяет категорию статистикой целевой переменной с кросс-фиттингом. Выбор зависит от смысла категорий.</p><div class="factor-grid" id="studio-factors"><div class="empty">Выберите датасет</div></div>
+    <p class="factor-count" id="factor-count">Выбрано: 0 / 200</p>
+    <div class="info-strip"><div><b>Автоматическая предобработка нового датасета:</b> числовые пропуски заменяются медианой, категориальные — наиболее частым значением; категории кодируются One-Hot, числовые факторы масштабируются StandardScaler. Настройки вычисляются только на обучающей выборке, чтобы избежать утечки данных. Типы столбцов определяются по значениям и известным кодовым полям; при необходимости тип каждого столбца можно вручную изменить в таблице ниже.</div></div>
+    <label class="studio-label">Гипотеза исследования<textarea id="hypothesis" rows="3" placeholder="Например: выбранные факторы связаны с целевым показателем и позволяют прогнозировать его значение."></textarea></label>
+  </div></section>
+  <section class="studio-step" data-step-panel="2"><div class="panel studio-panel">
+    <div class="panel-header"><div><h3>3. Создание модели</h3><p class="muted">Разделение выполняется по пациентам, чтобы записи одного пациента не попали в разные выборки.</p></div></div>
+    <div class="studio-three"><label>Тестовая выборка, %<input id="test-fraction" type="number" min="5" max="50" value="20" class="input"></label><label id="validation-field" hidden>Валидационная выборка, %<input id="val-fraction" type="number" min="0" max="40" value="10" class="input"></label><label>Seed<input id="seed" type="number" min="0" value="42" class="input"></label></div>
+    <div class="split-bar"><div id="split-train" style="width:70%"></div><div id="split-val" style="width:10%"></div><div id="split-test" style="width:20%"></div></div>
+    <div class="split-legend"><span>Обучающая <b id="train-share">70%</b></span><span id="validation-share" hidden>Валидационная <b id="val-share">10%</b></span><span>Тестовая <b id="test-share">20%</b></span></div>
+    <div id="regression-metric-help" class="info-strip"><span>i</span><div><b>MAE и MSE решают разные задачи.</b> MAE усредняет абсолютные отклонения: крупные ошибки влияют линейно, поэтому показатель сравнительно устойчив к выбросам и отражает типичную ошибку. MSE возводит отклонения в квадрат и намного сильнее штрафует большие ошибки — полезен, если крупные промахи особенно нежелательны. RMSE — корень из MSE в исходных единицах измерения. R² показывает долю объяснённой вариации. В списке оценки доступны MAE, RMSE и R².</div></div>
+    <div id="threshold-settings" hidden>
+      <h4>Порог классификации</h4><div class="threshold-mode"><label><input type="radio" name="threshold-mode" value="auto" checked> Подобрать автоматически по F1 на валидационной выборке</label><label><input type="radio" name="threshold-mode" value="manual"> Задать вручную</label></div>
+      <div class="slider-line"><span>Порог вероятности класса 1</span><output id="threshold-value">0.50</output></div><input id="threshold" class="range" type="range" min="0.05" max="0.95" step="0.01" value="0.50"><p class="help-text">Если классы несбалансированы, Accuracy может выглядеть высокой даже при плохом обнаружении редкого класса. Поэтому рекомендуются Recall, Precision и F1. ROC-AUC оценивает качество ранжирования вероятностей независимо от выбранного порога.</p>
+    </div>
+    <div class="panel preview-panel studio-preprocessing-preview">
+      <div class="panel-header"><div><h3>Проверка предобработки: до и после</h3><p class="muted">Проверьте реальные значения выбранных факторов до преобразования и после импутации, масштабирования и кодирования. Используются те же настройки и разбиение, что и в эксперименте.</p></div><button type="button" class="btn outline" id="studio-preview-processing">Посмотреть изменения ↗</button></div>
+      <div id="studio-processing-preview"><div class="empty">Предпросмотр ещё не запущен. Выберите цель и факторы на предыдущем этапе.</div></div>
+      <div class="info-strip"><span>✓</span> Предобработчик обучается только на обучающей выборке. Тестовые и валидационные данные не участвуют в расчёте медиан, наиболее частых значений, параметров масштабирования и кодировщиков.</div>
+    </div>
+    <div class="info-strip" id="model-description">Для регрессии используется модель линейной регрессии. Для классификации — логистическая регрессия с балансировкой весов классов.</div>
+    <h4>Метрики, которые нужно рассчитать</h4><p class="muted" id="metric-recommendation">Выберите только те метрики, которые хотите увидеть в результатах.</p>
+    <div class="metric-select" id="metric-select"></div>
+    <div class="studio-actions"><button class="btn primary big" id="run-experiment" type="button">Сформировать выборки и обучить модель</button><span id="train-status" class="muted">Результаты будут сохранены в SQLite.</span></div>
+  </div></section>
+  <section class="studio-step" data-step-panel="3"><div class="panel studio-panel" id="results-panel" hidden>
+    <div class="panel-header"><div><h3>4. Оценка качества модели</h3><p class="muted" id="result-summary"></p></div><span class="pill" id="experiment-id"></span></div>
+    <div id="result-hypothesis" class="info-strip"></div><div id="result-imbalance"></div>
+    <div class="panel" id="regression-factor-scatter-panel" hidden><div class="panel-header"><div><h4>Диаграмма рассеяния: фактор X и цель Y</h4><p class="muted">Зависимость целевого признака от числового фактора на тестовой выборке.</p></div><span class="pill">X → Y</span></div><div id="regression-factor-scatter" class="plot"></div></div>
+    <div class="panel" id="regression-scatter-panel" hidden><div class="panel-header"><div><h4>Диаграмма рассеяния: факт и прогноз</h4><p class="muted">Каждая точка — объект тестовой выборки; диагональ обозначает идеальный прогноз.</p></div><span class="pill">TEST</span></div><div id="regression-scatter" class="plot"></div></div>
+    <div id="result-metrics"></div>
+    <div id="threshold-result"></div>
+  </div></section>
+  <section class="studio-step" data-step-panel="4">
+  <div class="panel studio-panel">
+    <div class="panel-header"><div><h3>5. Интерпретация и просмотр выборок</h3><p class="muted">Изучите вклад факторов, проверьте прогноз модели на отдельной записи и просмотрите сохранённые выборки.</p></div><span class="pill">SQLite</span></div>
+    <div class="studio-two">
+      <div class="panel interpretation-panel"><h4>Коэффициенты факторов</h4><p class="muted">Показаны веса после предобработки. Для линейных моделей знак указывает направление связи, абсолютная величина — масштаб веса; это не доказательство причинности.</p><div id="studio-coefficients"><div class="empty">Сначала обучите модель.</div></div></div>
+      <div class="panel interpretation-panel"><h4>Проверка прогноза</h4><p class="muted">Выберите запись из исходного датасета и рассчитайте прогноз сохранённой моделью.</p><label>Идентификатор записи<select id="studio-predict-record" class="select"><option value="">Сначала обучите модель</option></select></label><button class="btn primary" id="studio-predict-button" type="button" disabled>Рассчитать прогноз →</button><div id="studio-predict-output" class="prediction-output"><div class="empty">Результат прогноза появится здесь.</div></div></div>
+    </div>
+  </div>
+  <div class="panel studio-panel" id="samples-panel">
+    <h4>Сохранённые выборки</h4><div class="sample-tabs"><button class="btn outline active" data-split="train">Обучающая</button><button class="btn outline" data-split="validation" id="validation-tab" type="button" hidden>Валидационная</button><button class="btn outline" data-split="test">Тестовая</button></div>
+    <div id="sample-summary" class="muted studio-note">После обучения модели здесь будут доступны сохранённые выборки.</div><button class="btn outline" id="save-sample" type="button" disabled>Сохранить текущую выборку CSV</button><div class="table-wrap" id="sample-table"></div><div id="sample-pagination" class="studio-actions sample-pagination"></div>
+    <p class="caption">Данные выборок извлекаются из SQLite по принадлежности к эксперименту. Можно переключаться между обучающей, валидационной и тестовой выборками, просматривать строки и сохранять их в CSV.</p>
+  </div></section>
+  <div class="step-bottom"><button type="button" class="btn outline" id="prev-step" disabled>← Назад</button><span id="bottom-indicator">Этап 1 из 5</span><button type="button" class="btn primary" id="next-step">Следующий этап →</button></div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static',filename='studio.js',v='20261205f') }}"></script>{% endblock %}

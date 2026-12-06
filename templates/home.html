@@ -1,0 +1,181 @@
+{% extends 'base.html' %}
+{% block title %}Главная — DiaMed Analytics{% endblock %}
+{% block body %}
+<style>
+/* DiaMed homepage — all styles are scoped; replace only templates/home.html */
+.da-home{--da-blue:#526deb;--da-ink:#182b4b;--da-muted:#8091ac;--da-cyan:#59e0da;isolation:isolate}
+.da-home .da-reveal{opacity:0;transform:translateY(25px);transition:opacity .7s ease,transform .7s cubic-bezier(.18,.7,.27,1)}
+.da-home .da-reveal.da-visible{opacity:1;transform:translateY(0)}
+.da-home .da-kicker{font-size:10px;letter-spacing:.2em;text-transform:uppercase;font-weight:800;color:#5271d7;display:flex;gap:8px;align-items:center}
+.da-home .da-kicker:before{content:"";width:18px;height:2px;background:#67a7f5;border-radius:99px}
+.da-home .da-hero{min-height:380px;border-radius:27px;position:relative;overflow:hidden;background:radial-gradient(ellipse at 76% 22%,#526be7 0%,transparent 44%),linear-gradient(120deg,#101e45,#273d88 61%,#3157ad);box-shadow:0 26px 48px rgba(24,56,125,.15);color:#fff;padding:53px 46px;display:grid;grid-template-columns:1.08fr .92fr;gap:12px;align-items:center}
+.da-home .da-hero:before{content:"";position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(#ffffff08 1px,transparent 1px),linear-gradient(90deg,#ffffff08 1px,transparent 1px);background-size:37px 37px;mask-image:linear-gradient(90deg,transparent 26%,#000 100%)}
+.da-home .da-hero:after{content:"";position:absolute;border:1px solid #ffffff20;width:530px;height:530px;right:-280px;top:-290px;border-radius:50%;pointer-events:none}
+.da-home .da-hero-copy{position:relative;z-index:2}
+.da-home .da-overline{display:inline-flex;align-items:center;gap:9px;color:#bcefff;border:1px solid #ffffff3b;background:#ffffff0d;border-radius:99px;padding:8px 14px;font-size:10px;letter-spacing:.11em;font-weight:800}
+.da-home .da-overline i,.da-home .da-live i{width:7px;height:7px;background:#68e5d0;border-radius:50%;box-shadow:0 0 0 5px #68e5d01e;animation:da-pulse 2s ease infinite}
+.da-home .da-hero h1{font-size:clamp(30px,3.65vw,51px);letter-spacing:-.063em;line-height:1.12;margin:25px 0 18px;font-weight:800}
+.da-home .da-hero h1 span{background:linear-gradient(92deg,#91eff7,#bbdcff);background-clip:text;-webkit-background-clip:text;color:transparent}
+.da-home .da-hero p{max-width:470px;color:#c5d3f4;line-height:1.9;font-size:12px;margin:0 0 26px}
+.da-home .da-actions{display:flex;gap:12px;flex-wrap:wrap}
+.da-home .da-cta{border:0;display:inline-flex;align-items:center;justify-content:center;gap:12px;background:#fff;color:#294a9d;padding:14px 20px;border-radius:11px;font-size:12px;font-weight:800;transition:transform .25s,box-shadow .25s}
+.da-home .da-cta:hover{transform:translateY(-3px);box-shadow:0 12px 22px #08182e42}
+.da-home .da-ghost{background:#ffffff12;border:1px solid #ffffff3d;color:#fff}
+.da-home .da-dashboard{position:relative;max-width:450px;width:100%;margin:auto;animation:da-float 7s ease-in-out infinite}
+.da-home .da-screen{position:relative;border:1px solid #ffffff52;backdrop-filter:blur(14px);background:linear-gradient(155deg,#ffffff21,#ffffff09);border-radius:19px;padding:19px;box-shadow:0 26px 65px #0c1a5270;transform:perspective(900px) rotateY(-7deg) rotateX(4deg);transform-origin:center}
+.da-home .da-screen-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700;color:#eaf4ff;font-size:11px}
+.da-home .da-live{display:inline-flex;align-items:center;gap:9px;color:#b8edda;font-size:9px}
+.da-home .da-chart{display:block;width:100%;height:auto;margin-top:18px;overflow:visible}
+.da-home .da-chart .da-chart-grid line{stroke:#ffffff20;stroke-dasharray:4 5}
+.da-home .da-chart .da-line{stroke-dasharray:760;stroke-dashoffset:760;animation:da-draw 2.6s ease .35s forwards}
+.da-home .da-chart .da-line-secondary{stroke-dasharray:760;stroke-dashoffset:760;animation:da-draw 3s ease .65s forwards}
+.da-home .da-chart .da-dot{animation:da-dot 2.5s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+.da-home .da-chart-caption{display:flex;justify-content:space-between;font-size:9px;color:#cfdefc;padding-top:10px;border-top:1px solid #ffffff22}
+.da-home .da-micro{display:flex;align-items:center;gap:7px;color:#a4f4d5;font-weight:800}
+.da-home .da-orbit{position:absolute;width:155px;height:155px;right:-38px;top:-54px;border:1px dashed #86fff65b;border-radius:50%;animation:da-spin 28s linear infinite;pointer-events:none}
+.da-home .da-orbit:after{content:"";position:absolute;top:7px;left:23px;border-radius:50%;background:#82f6d3;width:9px;height:9px;box-shadow:0 0 18px #88f6e5}
+.da-home .da-floating{position:absolute;z-index:3;border:1px solid #ffffff70;box-shadow:0 14px 30px #071c4b55;background:#f4f9ff;border-radius:13px;color:#29416c;padding:11px 14px;font-size:10px;font-weight:800;animation:da-float 5s ease-in-out infinite}
+.da-home .da-floating strong{display:block;font-size:17px;letter-spacing:-.06em;margin-top:4px}
+.da-home .da-floating.one{top:-27px;left:-22px;animation-delay:-1s}
+.da-home .da-floating.two{right:-23px;bottom:-25px;animation-delay:-3s}
+.da-home .da-stat-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin:23px 0 43px}
+.da-home .da-stat{position:relative;border:1px solid #e5ebf7;border-radius:17px;background:#fff;display:flex;align-items:center;gap:16px;padding:20px 19px;overflow:hidden;transition:transform .25s,box-shadow .25s}
+.da-home .da-stat:hover{transform:translateY(-4px);box-shadow:0 12px 24px #3155a615}
+.da-home .da-stat-icon{border-radius:13px;width:46px;height:46px;flex:none;display:grid;place-items:center;background:#edf3ff;color:#5877e1;font-size:24px}
+.da-home .da-stat:nth-child(2) .da-stat-icon{background:#f3edff;color:#8c68d7}
+.da-home .da-stat:nth-child(3) .da-stat-icon{background:#e4f9f3;color:#18a88e}
+.da-home .da-stat b{display:block;font-size:24px;color:#23395d;letter-spacing:-.05em}
+.da-home .da-stat span:last-child{font-size:10px;color:#8999af;line-height:1.7}
+.da-home .da-section-head{display:flex;align-items:end;justify-content:space-between;gap:14px;margin-bottom:19px}
+.da-home .da-section-head h2{font-size:27px;letter-spacing:-.055em;margin-top:9px;color:#172b4d}
+.da-home .da-section-head p{color:#8696ae;font-size:12px;line-height:1.7;margin-top:8px}
+.da-home .da-small-note{font-size:10px;font-weight:800;color:#6680ac;border:1px solid #dce5f5;padding:9px 13px;border-radius:99px;white-space:nowrap}
+.da-home .da-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:19px}
+.da-home .da-task{background:#fff;position:relative;overflow:hidden;border:1px solid #e3eaf7;border-radius:21px;padding:26px;transition:transform .28s,box-shadow .28s,border-color .28s;transform-style:preserve-3d}
+.da-home .da-task:hover{transform:translateY(-6px);box-shadow:0 20px 35px #2a4e951c;border-color:#c1d0fa}
+.da-home .da-task:before{content:"";height:5px;position:absolute;left:0;right:0;top:0;background:linear-gradient(90deg,#5c7cff,#7bbcf9)}
+.da-home .da-task.da-teal:before{background:linear-gradient(90deg,#15b8a1,#80e2d2)}
+.da-home .da-task-top{display:flex;justify-content:space-between;align-items:center}
+.da-home .da-task-symbol{width:53px;height:53px;border-radius:16px;background:#edf3ff;display:grid;place-items:center;font-size:27px;color:#5071e7;transition:transform .35s}
+.da-home .da-teal .da-task-symbol{background:#e4faf4;color:#1db19c}
+.da-home .da-task:hover .da-task-symbol{transform:rotate(-9deg) scale(1.1)}
+.da-home .da-task-number{font-size:10px;letter-spacing:.14em;font-weight:800;color:#9eacc1}
+.da-home .da-task h3{font-size:20px;margin:24px 0 10px;line-height:1.35;color:#213656;min-height:53px}
+.da-home .da-task p{color:#8796ad;font-size:11px;line-height:1.85;min-height:64px}
+.da-home .da-task-graph{height:60px;margin:6px 0 20px;width:100%}
+.da-home .da-task-graph svg{height:100%;width:100%;overflow:visible}
+.da-home .da-task-graph polyline{stroke-dasharray:600;stroke-dashoffset:600;transition:stroke-dashoffset 1.6s ease}
+.da-home .da-task:hover .da-task-graph polyline,.da-home .da-task.da-visible .da-task-graph polyline{stroke-dashoffset:0}
+.da-home .da-task-bottom{border-top:1px solid #edf1f8;padding-top:17px;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.da-home .da-task-bottom small{display:block;color:#99a6ba;font-size:9px;font-weight:700;margin-bottom:6px}
+.da-home .da-task-bottom strong{color:#536985;font-size:11px}
+.da-home .da-task-button{display:inline-flex;gap:8px;align-items:center;padding:12px 14px;background:#ecf2ff;color:#4164cb;border-radius:10px;font-weight:800;font-size:11px;transition:background .2s,transform .2s;white-space:nowrap}
+.da-home .da-teal .da-task-button{background:#e5faf3;color:#168a78}
+.da-home .da-task-button:hover{background:#dbe7ff;transform:translateX(3px)}
+.da-home .da-bottom{display:grid;grid-template-columns:1fr 1fr;gap:19px;margin-top:27px}
+.da-home .da-panel{border:1px solid #e3eaf5;background:#fff;border-radius:19px;padding:25px;box-shadow:0 7px 30px #335a9008}
+.da-home .da-panel-head{display:flex;justify-content:space-between;align-items:start;gap:12px}
+.da-home .da-panel h3{margin:6px 0 10px;font-size:18px;color:#233959}
+.da-home .da-panel p{font-size:11px;color:#8595ad;line-height:1.8}
+.da-home .da-status{font-size:10px;font-weight:800;border-radius:99px;white-space:nowrap;background:#fff4e8;color:#ad7b35;padding:7px 10px}
+.da-home .da-status.ready{background:#e9faf2;color:#229474}
+.da-home .da-dataset-box{display:flex;align-items:center;gap:12px;padding:13px;margin:17px 0;border:1px solid #e7edf5;border-radius:12px;background:#f7f9fe}
+.da-home .da-dataset-icon{width:38px;height:38px;border-radius:10px;background:#e8edff;color:#6179d5;display:grid;place-items:center;font-size:20px}
+.da-home .da-dataset-box strong,.da-home .da-dataset-box small{display:block}
+.da-home .da-dataset-box strong{color:#36507b;font-size:11px}.da-home .da-dataset-box small{color:#91a0b5;font-size:10px;margin-top:5px}
+.da-home .da-upload{display:block;border:1px dashed #c5d3eb;border-radius:11px;background:#f8fbff;padding:11px;margin-top:15px}
+.da-home .da-upload input{border:0;padding:0;margin:0;width:100%;background:transparent;font-size:10px}
+.da-home .da-import-btn{margin-top:11px;width:100%;border:0;border-radius:11px;padding:12px;background:#edf3ff;color:#476acb;font-weight:800;font-size:11px;transition:background .2s,transform .2s}
+.da-home .da-import-btn:hover{background:#dfe8ff;transform:translateY(-2px)}
+.da-home .da-process{margin-top:17px;display:grid;gap:5px}
+.da-home .da-process-item{display:flex;gap:13px;align-items:center;border-radius:10px;padding:10px;transition:background .25s,transform .25s}
+.da-home .da-process-item:hover{background:#f2f6ff;transform:translateX(5px)}
+.da-home .da-process-n{display:grid;place-items:center;width:30px;height:30px;flex:none;border-radius:9px;background:#edf2ff;color:#5574d7;font-size:11px;font-weight:800}
+.da-home .da-process-item span{font-size:11px;color:#61748e;font-weight:700}
+.da-home .da-footerline{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#96a5ba;font-size:10px;margin-top:24px}
+.da-home .da-footerline strong{color:#6e81a3}
+@keyframes da-pulse{50%{box-shadow:0 0 0 10px #68e5d000;opacity:.7}}@keyframes da-float{50%{transform:translateY(-10px)}}@keyframes da-draw{to{stroke-dashoffset:0}}@keyframes da-dot{50%{transform:scale(1.6);opacity:.65}}@keyframes da-spin{to{transform:rotate(360deg)}}
+@media(max-width:1080px){.da-home .da-hero{grid-template-columns:1fr .75fr;padding:37px 29px}.da-home .da-floating{display:none}.da-home .da-task{padding:21px}}
+@media(max-width:880px){.da-home .da-hero{grid-template-columns:1fr}.da-home .da-dashboard{max-width:400px;margin-top:32px}.da-home .da-stat-grid{grid-template-columns:1fr 1fr}.da-home .da-stat:last-child{grid-column:1/-1}.da-home .da-bottom{grid-template-columns:1fr}}
+@media(max-width:620px){.da-home .da-hero{padding:31px 22px}.da-home .da-hero h1{font-size:32px}.da-home .da-cards,.da-home .da-stat-grid{grid-template-columns:1fr}.da-home .da-stat:last-child{grid-column:auto}.da-home .da-section-head{display:block}.da-home .da-small-note{display:inline-block;margin-top:13px}.da-home .da-task h3,.da-home .da-task p{min-height:0}.da-home .da-task-bottom{flex-wrap:wrap}.da-home .da-dashboard{margin-top:33px}.da-home .da-task-button{width:100%;justify-content:center}}
+@media(prefers-reduced-motion:reduce){.da-home *,.da-home *:before,.da-home *:after{animation:none!important;transition:none!important}.da-home .da-reveal{opacity:1;transform:none}.da-home .da-chart .da-line,.da-home .da-chart .da-line-secondary,.da-home .da-task-graph polyline{stroke-dashoffset:0}}
+</style>
+<div class="da-home">
+  <section class="da-hero da-reveal" aria-label="Приветствие">
+    <div class="da-hero-copy">
+      <span class="da-overline"><i></i> ИНТЕЛЛЕКТУАЛЬНАЯ МЕДИЦИНСКАЯ АНАЛИТИКА</span>
+      <h1>Медицинские данные.<br><span>Точные прогнозы.</span></h1>
+      <p>Линейная регрессия и бинарная классификация в едином исследовательском процессе. Анализируйте факторы, формируйте выборки, обучайте модели и сравнивайте выбранные метрики.</p>
+      <div class="da-actions"><a href="#da-tasks" class="da-cta">Исследовать задачи <span aria-hidden="true">↗</span></a><a href="#da-dataset" class="da-cta da-ghost">О наборе данных <span aria-hidden="true">↓</span></a></div>
+      <div style="margin-top:14px"><a class="da-cta" href="{{ url_for('studio') }}">Открыть конструктор регрессии и классификации ↗</a></div>
+    </div>
+    <div class="da-dashboard" aria-hidden="true">
+      <div class="da-orbit"></div>
+      <div class="da-floating one">Прогнозная аналитика<strong>↗ +12,8%</strong></div>
+      <div class="da-screen">
+        <div class="da-screen-head"><span>◈ &nbsp;Аналитика госпитализаций</span><span class="da-live"><i></i> DEMO VIEW</span></div>
+        <svg class="da-chart" viewBox="0 0 360 180" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs><linearGradient id="da-gradient" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#83f7e0" stop-opacity=".38"/><stop offset="1" stop-color="#83f7e0" stop-opacity="0"/></linearGradient></defs>
+          <g class="da-chart-grid"><line x1="5" y1="35" x2="355" y2="35"/><line x1="5" y1="75" x2="355" y2="75"/><line x1="5" y1="115" x2="355" y2="115"/><line x1="5" y1="155" x2="355" y2="155"/></g>
+          <path d="M8 136 L45 122 L75 127 L112 85 L146 100 L175 69 L208 80 L241 53 L278 67 L312 36 L351 22 L351 171 L8 171Z" fill="url(#da-gradient)"/>
+          <path class="da-line-secondary" d="M8 160 L40 148 L75 151 L112 136 L146 139 L175 126 L208 115 L241 121 L278 101 L312 99 L351 82" stroke="#a6beff" stroke-opacity=".7" stroke-width="2.5" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path class="da-line" d="M8 136 L45 122 L75 127 L112 85 L146 100 L175 69 L208 80 L241 53 L278 67 L312 36 L351 22" stroke="#89fbe0" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+          <circle class="da-dot" cx="351" cy="22" r="6" fill="#89fbe0" stroke="#fff" stroke-width="2"/>
+        </svg>
+        <div class="da-chart-caption"><span>Исследование факторов • динамика</span><span class="da-micro">● Линейная регрессия</span></div>
+      </div>
+      <div class="da-floating two">Модели в системе<strong>02 / 02</strong></div>
+    </div>
+  </section>
+
+  <section class="da-stat-grid" aria-label="Показатели проекта">
+    <div class="da-stat da-reveal"><span class="da-stat-icon">▤</span><div><b data-da-count="101766" data-da-format="spaced">101 766</b><span>госпитализаций в исходном CSV</span></div></div>
+    <div class="da-stat da-reveal"><span class="da-stat-icon">⌁</span><div><b data-da-count="2">2</b><span>типа задач: регрессия и классификация</span></div></div>
+    <div class="da-stat da-reveal"><span class="da-stat-icon">✧</span><div><b data-da-count="5">5</b><span>этапов машинного обучения</span></div></div>
+  </section>
+
+  <section id="da-tasks" aria-label="Выбор задачи">
+    <div class="da-section-head da-reveal"><div><span class="da-kicker">НАПРАВЛЕНИЯ РАБОТЫ</span><h2>Выберите задачу исследования</h2><p>Для каждого участника — отдельная форма и пять последовательных вкладок.</p></div><span class="da-small-note">2 независимые модели</span></div>
+    <div class="da-cards">
+      <article class="da-task da-reveal"><div class="da-task-top"><span class="da-task-symbol">▥</span><span class="da-task-number">РЕГРЕССИЯ / 01</span></div><h3>Длительность госпитализации</h3><p>Сколько дней пациент проведёт в стационаре? Прогнозируем продолжительность лечения по диагнозу, возрастной группе и истории обращений.</p>
+        <div class="da-task-graph" aria-hidden="true"><svg viewBox="0 0 380 65" fill="none"><path d="M0 55H380 M0 35H380 M0 15H380" stroke="#e8eef9" stroke-dasharray="3 5"/><polyline points="0,52 35,47 70,48 104,34 138,37 175,26 211,30 248,18 284,26 320,11 350,16 380,7" fill="none" stroke="#6785ee" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg></div>
+        <div class="da-task-bottom"><div><small>ОТВЕТСТВЕННЫЙ</small><strong>Ахметова М.Ф.</strong></div><a class="da-task-button" href="{{ url_for('task_view',task_id=1) }}">Открыть задачу <span aria-hidden="true">→</span></a></div>
+      </article>
+      <article class="da-task da-teal da-reveal"><div class="da-task-top"><span class="da-task-symbol">✚</span><span class="da-task-number">РЕГРЕССИЯ / 02</span></div><h3>Лабораторная нагрузка</h3><p>Сколько лабораторных исследований потребуется пациенту? Прогнозируем нагрузку на диагностику по клиническим и административным признакам.</p>
+        <div class="da-task-graph" aria-hidden="true"><svg viewBox="0 0 380 65" fill="none"><path d="M0 55H380 M0 35H380 M0 15H380" stroke="#e8eef9" stroke-dasharray="3 5"/><polyline points="0,45 35,28 70,36 104,17 138,27 175,13 211,24 248,9 284,31 320,20 350,11 380,5" fill="none" stroke="#26bda7" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg></div>
+        <div class="da-task-bottom"><div><small>ОТВЕТСТВЕННЫЙ</small><strong>Закиров И.И.</strong></div><a class="da-task-button" href="{{ url_for('task_view',task_id=2) }}">Открыть задачу <span aria-hidden="true">→</span></a></div>
+      </article>
+    </div>
+  </section>
+
+  <div class="da-bottom">
+    <section class="da-panel da-reveal" id="da-dataset"><div class="da-panel-head"><div><span class="da-kicker">ИСТОЧНИК ДАННЫХ</span><h3>Данные для моделирования</h3></div><span class="da-status {% if dataset %}ready{% endif %}">{{ '● В SQLite' if dataset else '○ Не импортирован' }}</span></div>
+      <p>Diabetes 130-US Hospitals, 1999–2008. Исторические сведения о госпитализациях пациентов с сахарным диабетом.</p>
+      <div class="da-dataset-box"><span class="da-dataset-icon">▦</span><div><strong>{{ 'Набор данных №' ~ dataset.id if dataset else 'diabetic_data.csv' }}</strong><small>{% if dataset %}{{ '{:,}'.format(dataset.row_count).replace(',', ' ') }} записей в SQLite{% else %}Исходный файл входит в проект{% endif %}</small></div></div>
+      <form method="post" action="{{ url_for('import_data') }}" enctype="multipart/form-data"><label class="da-upload" for="da-csv"><input id="da-csv" name="csv_file" type="file" accept=".csv" aria-label="Загрузить CSV"></label><button class="da-import-btn" type="submit">{{ 'Проверить / обновить данные ↗' if dataset else 'Импортировать CSV в SQLite ↗' }}</button></form><small style="display:block;color:#8b9bb3;font-size:10px;line-height:1.7;margin-top:9px">Пользовательский CSV: до 200 факторов в одном эксперименте. Идентификаторы строк при необходимости создаются автоматически.</small>
+    </section>
+    <section class="da-panel da-reveal"><span class="da-kicker">ПОЛНЫЙ ЦИКЛ МО</span><h3>От данных до прогноза</h3><p>Пройдите по пяти этапам и получите интерпретируемую регрессионную модель.</p>
+      <div class="da-process">{% for num,name in [('01','Интеллектуальный анализ данных'),('02','Факторы и гипотезы'),('03','Создание и обучение модели'),('04','Оценка качества'),('05','Интерпретация и прогноз')] %}<div class="da-process-item"><span class="da-process-n">{{ num }}</span><span>{{ name }}</span></div>{% endfor %}</div>
+    </section>
+  </div>
+  <div class="da-footerline"><span>Научно-учебный проект • Flask · SQLite · Python</span><strong>DiaMed Analytics © 2026</strong></div>
+</div>
+<script>
+(()=>{
+  const root=document.querySelector('.da-home');if(!root)return;
+  const elements=[...root.querySelectorAll('.da-reveal')];
+  if('IntersectionObserver' in window){
+    const observer=new IntersectionObserver(entries=>entries.forEach(entry=>{
+      if(entry.isIntersecting){entry.target.classList.add('da-visible');observer.unobserve(entry.target);}
+    }),{threshold:.08});elements.forEach(el=>observer.observe(el));
+  }else{elements.forEach(el=>el.classList.add('da-visible'));}
+  const stats=[...root.querySelectorAll('[data-da-count]')];
+  const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function countUp(el){if(el.dataset.daAnimated)return;el.dataset.daAnimated='yes';
+    const end=Number(el.dataset.daCount);if(reduce){el.textContent=end.toLocaleString('ru-RU');return;}
+    let start=null;const tick=time=>{if(start===null)start=time;const p=Math.min(1,(time-start)/1100),ease=1-Math.pow(1-p,3);el.textContent=Math.round(end*ease).toLocaleString('ru-RU');if(p<1)requestAnimationFrame(tick);};requestAnimationFrame(tick);
+  }
+  if('IntersectionObserver' in window){const observer=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){countUp(entry.target);observer.unobserve(entry.target);}}),{threshold:.3});stats.forEach(el=>observer.observe(el));}else stats.forEach(countUp);
+})();
+</script>
+{% endblock %}

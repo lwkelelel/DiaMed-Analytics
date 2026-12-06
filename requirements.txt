@@ -1,0 +1,7 @@
+# Tested-oriented ranges for Python 3.11–3.13; use Python 3.12 where possible.
+Flask>=3.0,<4
+pandas>=2.2,<3
+numpy>=1.26,<3
+scipy>=1.13,<2
+scikit-learn>=1.5,<2
+joblib>=1.4,<2

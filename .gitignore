@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+diamed.sqlite3
+models/*.joblib
+
+*.sqlite3*
+*.csv
+models/
+.venv/
+.idea/
