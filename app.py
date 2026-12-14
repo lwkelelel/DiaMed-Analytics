@@ -12,12 +12,17 @@ import joblib
 import numpy as np
 import pandas as pd
 import sklearn
+from sklearn.base import clone
+from sklearn.metrics import f1_score, r2_score
 from flask import Flask, Response, abort, flash, jsonify, redirect, render_template, request, url_for
 from werkzeug.utils import secure_filename
 
 from database import ROOT, connect, init_db, log_event, query
 from ml import (TASKS, CATEGORICAL, normalize, split_by_patient, build_model, scores,
                 validate_processing, transformed_preview, SCALERS, ENCODINGS)
+from pretrained import (TASK_DESCRIPTIONS, field_definitions, is_ready as pretrained_is_ready,
+                        train_and_save as train_pretrained, load_artifact as load_pretrained,
+                        predict as predict_pretrained, universal_field_definitions)
 from studio_ml import (infer_columns, normalize_frame, validate_type_overrides, prepare_xy, split_indices, imbalance_info,
                        build_pipeline, evaluate_regression, evaluate_classification, binary_target_mapping, MAX_FACTORS, TARGET_DEPENDENCIES)
 NUMERIC = {
@@ -42,6 +47,10 @@ MODEL_DIR.mkdir(exist_ok=True)
 init_db()
 
 STEP_NAMES = ['ИАД', 'Факторы и гипотезы', 'Модель', 'Оценка', 'Интерпретация']
+TARGET_LABELS = {'time_in_hospital': 'Продолжительность госпитализации',
+                 'num_lab_procedures': 'Количество лабораторных исследований',
+                 'readmitted_30d': 'Повторная госпитализация в течение 30 дней'}
+TARGET_UNITS = {'time_in_hospital': 'дней', 'num_lab_procedures': 'исследований'}
 DESCRIPTIONS = {
     1: 'Оценка продолжительности пребывания пациента в стационаре по характеристикам и истории обращений.',
     2: 'Оценка лабораторной нагрузки на основании диагноза и информации о госпитализации.'
@@ -53,7 +62,7 @@ HYPOTHESES = {
 
 
 def dataset_rows():
-    return query('SELECT * FROM datasets ORDER BY id DESC')
+    return query('SELECT * FROM datasets WHERE archived=0 ORDER BY id DESC')
 
 
 def current_dataset():
@@ -84,7 +93,7 @@ def dataset_for_task(task_id):
                 pass
         if required.issubset(available) and path.exists():
             return ds
-    return rows[0] if rows else None
+    return None
 
 
 _dataframe_cache = OrderedDict()
@@ -160,8 +169,11 @@ def import_csv(path, enforce_limit=False):
         for chunk in iter(lambda: handle.read(1024 * 1024), b''):
             h.update(chunk)
     digest = h.hexdigest()
-    previous = query('SELECT id FROM datasets WHERE sha256=?', (digest,))
+    previous = query('SELECT id,archived FROM datasets WHERE sha256=?', (digest,))
     if previous:
+        if previous[0]['archived']:
+            with connect() as con:
+                con.execute('UPDATE datasets SET archived=0 WHERE id=?', (previous[0]['id'],))
         return previous[0]['id'], False
     df = pd.read_csv(path, low_memory=False)
     df = df.loc[:, ~df.columns.astype(str).str.match(r'^Unnamed:')]
@@ -285,20 +297,255 @@ def home():
     return render_template('home.html', tasks=TASKS, descriptions=DESCRIPTIONS, datasets=dataset_rows(), dataset=current_dataset(), examples=STUDIO_EXAMPLES, active='home')
 
 
+def teaching_model_dataset(task_id):
+    dataset = dataset_for_task(task_id)
+    if dataset is None and (DATA_DIR / 'diabetic_data.csv').is_file():
+        dataset_id, _ = import_csv(DATA_DIR / 'diabetic_data.csv')
+        dataset = query('SELECT * FROM datasets WHERE id=?', (dataset_id,))[0]
+    return dataset
+
+
+@app.post('/models/remove')
+def remove_ready_models():
+    selected = request.form.getlist('model_id', type=int)
+    removed = 0
+    with connect() as con:
+        for model_id in dict.fromkeys(selected):
+            row = con.execute('SELECT metadata_json FROM models WHERE id=?', (model_id,)).fetchone()
+            if row is None:
+                continue
+            metadata = json.loads(row['metadata_json'] or '{}')
+            if (metadata.get('scope') != 'universal' or metadata.get('teaching_number')
+                    or metadata.get('hidden_from_catalog')):
+                continue
+            metadata['hidden_from_catalog'] = True
+            con.execute('UPDATE models SET metadata_json=? WHERE id=?',
+                        (json.dumps(metadata, ensure_ascii=False), model_id))
+            removed += 1
+    if removed:
+        flash(f'Моделей удалено из каталога: {removed}. Эксперименты доступны в истории.', 'success')
+    else:
+        flash('Отметьте модели, которые хотите удалить из каталога.', 'warning')
+    return redirect(url_for('pretrained_models'))
+
+
+@app.get('/models')
+def pretrained_models():
+    model_id = request.args.get('model_id', type=int)
+    if model_id is not None:
+        return redirect(url_for('universal_model_form', model_id=model_id))
+    # Две фиксированные модели учебных сценариев.
+    available = []
+    for task_id, task in TASKS.items():
+        ds = teaching_model_dataset(task_id)
+        frame = dataframe_for(ds) if ds else None
+        ready = bool(ds and frame is not None and pretrained_is_ready(MODEL_DIR, task_id, ds['id']))
+        error = None
+        if ds and frame is not None and not ready:
+            try:
+                train_pretrained(frame, task_id, ds['id'], MODEL_DIR)
+                ready = True
+            except Exception as exc:
+                error = str(exc)
+        available.append({'id': task_id, 'kind': 'teaching', 'task': task, 'count': len(task['features']),
+                          'description': TASK_DESCRIPTIONS[task_id], 'ready': ready,
+                          'dataset': ds, 'error': error})
+
+    # Любая модель, сохранённая через «Универсальный эксперимент», появляется в каталоге.
+    universal_rows = query('''SELECT m.id AS model_id, m.name AS model_name, m.algorithm, m.model_file,
+        m.metadata_json, e.id AS experiment_id, e.dataset_id, e.target_column, e.features_json,
+        e.preprocessing_json, e.task_type_id, e.threshold, e.created_at, e.status
+        FROM models m JOIN experiments e ON e.model_id=m.id
+        WHERE e.target_column<>'' AND e.features_json<>''
+        ORDER BY e.id DESC''')
+    for row in universal_rows:
+        try:
+            features = json.loads(row['features_json'] or '[]')
+            metadata = json.loads(row['metadata_json'] or '{}')
+            if not features or metadata.get('scope') != 'universal' or metadata.get('hidden_from_catalog'):
+                continue
+            ds_rows = query('SELECT * FROM datasets WHERE id=?', (row['dataset_id'],))
+            ds = ds_rows[0] if ds_rows else None
+            path = Path(row['model_file'])
+            if not path.is_absolute(): path = ROOT / path
+            ready = bool(ds and path.exists())
+            available.append({'id': row['model_id'], 'kind': 'universal',
+                'experiment_id': row['experiment_id'], 'teaching_number': metadata.get('teaching_number'), 'task': {'title': f"{TARGET_LABELS.get(row['target_column'], str(row['target_column']).replace('_', ' ').capitalize())}"},
+                'count': len(features), 'description': f"Модель из универсального эксперимента №{row['experiment_id']}. Алгоритм: {row['algorithm']}. Сохранены все {len(features)} факторов и настройки обработки данных.",
+                'ready': ready, 'dataset': ds, 'error': None, 'created_at': row['created_at']})
+        except Exception:
+            continue
+    for item in available:
+        if item.get('teaching_number') == 3:
+            item['task'] = {'title': 'Классификация образцов Wisconsin'}
+            item['description'] = 'Учебная бинарная классификация по среднему радиусу, текстуре и гладкости.'
+    available.sort(key=lambda item: item.get('teaching_number') or (item['id'] if item['kind'] == 'teaching' else float('inf')))
+    return render_template('models.html', models=available, datasets=dataset_rows(),
+                           has_removable_models=any(item['kind'] == 'universal' and not item.get('teaching_number') for item in available),
+                           active='models')
+
+
+@app.get('/models/<int:task_id>')
+def pretrained_model_form(task_id):
+    if task_id not in TASKS:
+        abort(404)
+    ds = teaching_model_dataset(task_id)
+    frame = dataframe_for(ds) if ds else None
+    if not ds or frame is None:
+        flash('Сначала импортируйте исходный Diabetes CSV на главной странице. Он нужен для подготовки готовых моделей.', 'warning')
+        return redirect(url_for('pretrained_models'))
+    if not pretrained_is_ready(MODEL_DIR, task_id, ds['id']):
+        try:
+            train_pretrained(frame, task_id, ds['id'], MODEL_DIR)
+        except Exception as exc:
+            flash('Не удалось подготовить модель: ' + str(exc), 'error')
+            return redirect(url_for('pretrained_models'))
+    return render_template('model_predict.html', task_id=task_id, task=TASKS[task_id],
+        description=TASK_DESCRIPTIONS[task_id], fields=field_definitions(task_id, frame), active='models')
+
+
+@app.post('/models/<int:task_id>/predict')
+def pretrained_model_predict(task_id):
+    if task_id not in TASKS:
+        abort(404)
+    ds = teaching_model_dataset(task_id)
+    frame = dataframe_for(ds) if ds else None
+    if not ds or frame is None:
+        return jsonify(error='Сначала импортируйте исходный Diabetes CSV.'), 400
+    try:
+        if not pretrained_is_ready(MODEL_DIR, task_id, ds['id']):
+            train_pretrained(frame, task_id, ds['id'], MODEL_DIR)
+        artifact = load_pretrained(MODEL_DIR, task_id)
+        result = predict_pretrained(artifact, request.form.to_dict(), field_definitions(task_id, frame))
+        unit = 'дней' if task_id == 1 else 'исследований'
+        input_row=pd.DataFrame([{k: request.form.get(k) for k in artifact['features']}],columns=artifact['features'])
+        for col in artifact['features']:
+            if col in CATEGORICAL: input_row[col]=input_row[col].astype(str)
+            else: input_row[col]=pd.to_numeric(input_row[col].astype(str).str.replace(',','.',regex=False),errors='coerce')
+        background=normalize(frame[artifact['features']].copy())
+        try: shap_data=shap_explanation(artifact['pipeline'],background,input_row,artifact['features'],'regression')
+        except Exception as shap_exc: shap_data={'available':False,'error':'Не удалось вычислить SHAP: '+str(shap_exc)}
+        return render_template('model_predict.html', task_id=task_id, task=TASKS[task_id],
+            description=TASK_DESCRIPTIONS[task_id], fields=field_definitions(task_id, frame),
+            result=result, unit=unit, shap_data=shap_data, active='models')
+    except Exception as exc:
+        return render_template('model_predict.html', task_id=task_id, task=TASKS[task_id],
+            description=TASK_DESCRIPTIONS[task_id], fields=field_definitions(task_id, frame),
+            error=str(exc), active='models'), 400
+
+
+@app.get('/models/universal/<int:model_id>')
+def universal_model_form(model_id):
+    rows = query('''SELECT m.*, e.id AS experiment_id, e.dataset_id, e.target_column, e.features_json,
+        e.preprocessing_json, e.task_type_id, tt.code AS task_type_code, e.threshold FROM models m JOIN experiments e ON e.model_id=m.id LEFT JOIN task_types tt ON tt.id=e.task_type_id
+        WHERE m.id=?''', (model_id,))
+    if not rows: abort(404)
+    model_row = rows[0]
+    metadata = json.loads(model_row['metadata_json'] or '{}')
+    if metadata.get('scope') != 'universal': abort(404)
+    ds_rows = query('SELECT * FROM datasets WHERE id=?', (model_row['dataset_id'],))
+    ds = ds_rows[0] if ds_rows else None
+    source = dataframe_for(ds)
+    if source is None:
+        flash('Исходный набор данных для этой модели недоступен.', 'warning')
+        return redirect(url_for('pretrained_models'))
+    frame = normalize_frame(source, dataset_type_overrides(model_row['dataset_id']))
+    features = json.loads(model_row['features_json'] or '[]')
+    preprocessing = json.loads(model_row['preprocessing_json'] or '{}')
+    fields = universal_field_definitions(features, frame, preprocessing)
+    task = {'title': metadata.get('teaching_title') or f"Прогноз: {TARGET_LABELS.get(model_row['target_column'], str(model_row['target_column']).replace('_', ' ').capitalize())}"}
+    return render_template('model_predict.html', task_id=None, model_id=model_id, task=task,
+        description=f"Модель из универсального эксперимента №{model_row['experiment_id']}. Заполните ровно {len(features)} факторов, выбранных при обучении.",
+        fields=fields, form_action=url_for('universal_model_predict', model_id=model_id),
+        model_label='Учебная модель 03' if metadata.get('teaching_number') == 3 else 'Модель универсального эксперимента', active='models')
+
+
+@app.post('/models/universal/<int:model_id>/predict')
+def universal_model_predict(model_id):
+    rows = query('''SELECT m.*, e.id AS experiment_id, e.dataset_id, e.target_column, e.features_json,
+        e.preprocessing_json, e.task_type_id, tt.code AS task_type_code, e.threshold FROM models m JOIN experiments e ON e.model_id=m.id LEFT JOIN task_types tt ON tt.id=e.task_type_id
+        WHERE m.id=?''', (model_id,))
+    if not rows: abort(404)
+    model_row = rows[0]
+    metadata = json.loads(model_row['metadata_json'] or '{}')
+    if metadata.get('scope') != 'universal': abort(404)
+    ds_rows = query('SELECT * FROM datasets WHERE id=?', (model_row['dataset_id'],))
+    ds = ds_rows[0] if ds_rows else None
+    source = dataframe_for(ds)
+    if source is None: abort(404)
+    frame = normalize_frame(source, dataset_type_overrides(model_row['dataset_id']))
+    features = json.loads(model_row['features_json'] or '[]')
+    preprocessing = json.loads(model_row['preprocessing_json'] or '{}')
+    fields = universal_field_definitions(features, frame, preprocessing)
+    task = {'title': metadata.get('teaching_title') or f"Прогноз: {TARGET_LABELS.get(model_row['target_column'], str(model_row['target_column']).replace('_', ' ').capitalize())}"}
+    try:
+        values = request.form.to_dict()
+        if set(values) != set(features):
+            raise ValueError(f'Для этой модели необходимо заполнить ровно {len(features)} полей.')
+        row = {}
+        for field in fields:
+            key = field['key']; value = values.get(key, '').strip()
+            if not value: raise ValueError(f"Заполните поле «{field['label']}».")
+            if field['kind'] == 'number':
+                number = float(value.replace(',', '.'))
+                if not np.isfinite(number): raise ValueError(f"В поле «{field['label']}» укажите корректное число.")
+                row[key] = number
+            else:
+                allowed = {o['value'] for o in field.get('options', [])}
+                if field['kind'] == 'select' and allowed and value not in allowed: raise ValueError(f"Выберите значение из списка для поля «{field['label']}».")
+                row[key] = value
+        model_path = Path(model_row['model_file'])
+        if not model_path.is_absolute(): model_path = ROOT / model_path
+        if not model_path.exists(): raise ValueError('Файл обученной модели не найден.')
+        pipeline = joblib.load(model_path)
+        X = pd.DataFrame([row], columns=features)
+        # Сохраняем те же типы столбцов, которые использовались при обучении.
+        for column in preprocessing.get('categorical') or []:
+            if column in X: X[column] = X[column].astype('string').fillna('Не указано').astype(str)
+        for column in preprocessing.get('numeric') or []:
+            if column in X: X[column] = pd.to_numeric(X[column], errors='coerce')
+        task_type = 'classification' if model_row['task_type_code'] == 'classification' else 'regression'
+        if task_type == 'classification':
+            probability = float(pipeline.predict_proba(X[features])[0, 1])
+            threshold = float(model_row['threshold'] if model_row['threshold'] is not None else .5)
+            predicted = int(probability >= threshold)
+            mapping = preprocessing.get('target_mapping') or {}
+            class_label = next((label for label, code in mapping.items() if code == predicted), f'Класс {predicted}')
+            confidence = probability if predicted == 1 else 1.0 - probability
+            result = {'classification': True, 'probability': confidence * 100, 'class_label': class_label}
+            unit = ''
+        else:
+            result = float(pipeline.predict(X[features])[0])
+            unit = TARGET_UNITS.get(model_row['target_column'], 'единиц целевого показателя')
+        try: shap_data=shap_explanation(pipeline,frame[features],X,features,task_type)
+        except Exception as shap_exc: shap_data={'available':False,'error':'Не удалось вычислить SHAP: '+str(shap_exc)}
+        return render_template('model_predict.html', task_id=None, model_id=model_id, task=task,
+            description=f"Модель из универсального эксперимента №{model_row['experiment_id']}.", fields=fields,
+            form_action=url_for('universal_model_predict', model_id=model_id), model_label='Учебная модель 03' if metadata.get('teaching_number') == 3 else 'Модель универсального эксперимента',
+            result=result, unit=unit, shap_data=shap_data, active='models')
+    except Exception as exc:
+        return render_template('model_predict.html', task_id=None, model_id=model_id, task=task,
+            description=f"Модель из универсального эксперимента №{model_row['experiment_id']}.", fields=fields,
+            form_action=url_for('universal_model_predict', model_id=model_id), model_label='Учебная модель 03' if metadata.get('teaching_number') == 3 else 'Модель универсального эксперимента',
+            error=str(exc), active='models'), 400
+
+
 @app.post('/import')
 def import_data():
+    from_models = request.form.get('source') == 'models'
+    fallback = 'pretrained_models' if from_models else 'home'
     file = request.files.get('csv_file')
     if file and file.filename:
         if Path(file.filename).suffix.lower() != '.csv':
             flash('Выберите файл с расширением .csv', 'error')
-            return redirect(url_for('home'))
+            return redirect(url_for(fallback))
         destination = DATA_DIR / ('uploaded_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.csv')
         file.save(destination)
     else:
         destination = DATA_DIR / 'diabetic_data.csv'
     if not destination.exists():
         flash('CSV не найден. Выберите файл вручную.', 'error')
-        return redirect(url_for('home'))
+        return redirect(url_for(fallback))
     try:
         dataset_id, created = import_csv(destination, enforce_limit=bool(file and file.filename))
         factor_count=len(query('SELECT id FROM dataset_columns WHERE dataset_id=?',(dataset_id,)))
@@ -308,9 +555,50 @@ def import_data():
             flash(message,'warning')
         else:
             flash(message,'success')
+        if from_models:
+            return redirect(url_for('studio', dataset_id=dataset_id))
     except Exception as e:
         flash('Не удалось импортировать: ' + str(e),'error')
-    return redirect(url_for('home'))
+    return redirect(url_for(fallback))
+
+
+# Fingerprints of the distributed Diabetes CSV and the generated Wisconsin CSV.
+PROTECTED_DATASET_HASHES = {
+    '0689e7ec031237dc63031b938805c48377748761a3b26acab621567afa24df97',
+    '31d9ef5e091619aa2e970163522bffa9fbd9c173cd3ba0da1dbd0f8ab7900616',
+}
+PROTECTED_DATASET_FILENAMES = {'diabetic_data.csv', 'wisconsin.csv'}
+
+
+def is_user_dataset(dataset):
+    if (dataset['sha256'].lower() in PROTECTED_DATASET_HASHES
+            or dataset['filename'].lower() in PROTECTED_DATASET_FILENAMES):
+        return False
+    return (dataset['filename'].startswith('uploaded_')
+            or Path(dataset['filepath']).name.startswith('updated_normalized_'))
+
+
+@app.post('/api/studio/dataset/<int:dataset_id>/delete')
+def delete_dataset(dataset_id):
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        dataset = con.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
+        if dataset is None:
+            return jsonify(error='Датасет не найден.'), 404
+        if not is_user_dataset(dataset):
+            return jsonify(error='Удалять можно только загруженные пользователем датасеты.'), 403
+        has_experiments = con.execute(
+            'SELECT 1 FROM experiments WHERE dataset_id=? LIMIT 1', (dataset_id,)
+        ).fetchone()
+        if has_experiments:
+            con.execute('UPDATE datasets SET archived=1 WHERE id=?', (dataset_id,))
+        else:
+            for table in ('analysis_results', 'dataset_columns', 'hospitalizations', 'datasets'):
+                column = 'id' if table == 'datasets' else 'dataset_id'
+                con.execute(f'DELETE FROM {table} WHERE {column}=?', (dataset_id,))
+    message = ('Датасет убран из активного списка. Эксперименты сохранены.'
+               if has_experiments else 'Датасет удалён из приложения.')
+    return jsonify(ok=True, dataset_id=dataset_id, message=message)
 
 
 @app.post('/api/studio/dataset/<int:dataset_id>/replace')
@@ -379,21 +667,27 @@ def replace_dataset(dataset_id):
 
 STUDIO_EXAMPLES = {
     'wisconsin': 'Wisconsin Breast Cancer · классификация · 569 строк',
-    'diabetes_progression': 'Diabetes Progression · регрессия · 442 строки',
+    'diabetic_data': 'Diabetes 130-US Hospitals · 101 766 строк',
     'wine_binary': 'Wine · бинарная классификация · 178 строк',
 }
 
 
 @app.post('/studio/example')
 def studio_import_example():
-    from sklearn.datasets import load_breast_cancer, load_diabetes, load_wine
+    from sklearn.datasets import load_breast_cancer, load_wine
 
     key = request.form.get('example')
     if key not in STUDIO_EXAMPLES:
         abort(400)
+    if key == 'diabetic_data':
+        path = DATA_DIR / 'diabetic_data.csv'
+        if not path.is_file():
+            flash('Импортируйте diabetic_data.csv с главной страницы.', 'warning')
+            return redirect(url_for('home'))
+        dataset_id, _ = import_csv(path)
+        return redirect(url_for('studio', dataset_id=dataset_id))
     frame = {
         'wisconsin': load_breast_cancer,
-        'diabetes_progression': load_diabetes,
         'wine_binary': load_wine,
     }[key](as_frame=True).frame
     if key == 'wine_binary':
@@ -407,10 +701,10 @@ def studio_import_example():
 @app.get('/studio')
 def studio():
     dataset_id=request.args.get('dataset_id', type=int)
-    selected=query('SELECT * FROM datasets WHERE id=?',(dataset_id,)) if dataset_id else []
+    selected=query('SELECT * FROM datasets WHERE id=? AND archived=0',(dataset_id,)) if dataset_id else []
     ds=selected[0] if selected else current_dataset()
     columns=query('SELECT * FROM dataset_columns WHERE dataset_id=? ORDER BY position',(ds['id'],)) if ds else []
-    return render_template('studio.html',dataset=ds,datasets=dataset_rows(),columns=columns,examples=STUDIO_EXAMPLES,active='studio')
+    return render_template('studio.html',dataset=ds,datasets=[dict(row, user_uploaded=is_user_dataset(row)) for row in dataset_rows()],columns=columns,examples=STUDIO_EXAMPLES,active='studio')
 
 @app.get('/api/studio/dataset/<int:dataset_id>')
 def studio_dataset(dataset_id):
@@ -623,6 +917,96 @@ def studio_preprocessing_preview():
         return jsonify(error=str(e)),400
 
 
+def build_learning_curve(model, X, y, train_ix, validation_ix, task_type, threshold=0.5, seed=42):
+    """Диагностика обучаемости: растущие подвыборки train и отдельная validation/test.
+
+    Валидационная/тестовая часть не участвует в подгонке модели. Для классификации
+    используется F1, для регрессии — R². Это диагностический график, не настройка модели.
+    """
+    train_ix=np.asarray(train_ix, dtype=int); validation_ix=np.asarray(validation_ix, dtype=int)
+    if len(train_ix)<10 or len(validation_ix)<2:
+        return {'available':False,'reason':'Недостаточно строк в обучающей и контрольной выборках.'}
+    rng=np.random.default_rng(int(seed))
+    shuffled=rng.permutation(train_ix)
+    fractions=[0.2,0.4,0.6,0.8,1.0]
+    sizes=[]; train_scores=[]; validation_scores=[]
+    for fraction in fractions:
+        count=max(10, int(round(len(shuffled)*fraction)))
+        subset=shuffled[:min(count,len(shuffled))]
+        if task_type=='classification' and y.iloc[subset].nunique()<2:
+            # Добавляем наблюдения недостающего класса из train, не затрагивая holdout.
+            missing=[i for i in train_ix if y.iloc[i] not in set(y.iloc[subset].unique())]
+            if missing: subset=np.unique(np.concatenate([subset,np.asarray(missing[:max(2, int(.05*len(train_ix)))],dtype=int)]))
+            if y.iloc[subset].nunique()<2: continue
+        fitted=clone(model)
+        fitted.fit(X.iloc[subset], y.iloc[subset])
+        if task_type=='classification':
+            tr_pred=(fitted.predict_proba(X.iloc[subset])[:,1]>=threshold).astype(int)
+            va_pred=(fitted.predict_proba(X.iloc[validation_ix])[:,1]>=threshold).astype(int)
+            tr_score=float(f1_score(y.iloc[subset],tr_pred,zero_division=0))
+            va_score=float(f1_score(y.iloc[validation_ix],va_pred,zero_division=0))
+        else:
+            tr_pred=fitted.predict(X.iloc[subset]); va_pred=fitted.predict(X.iloc[validation_ix])
+            tr_score=float(r2_score(y.iloc[subset],tr_pred)) if len(subset)>1 else 0.0
+            va_score=float(r2_score(y.iloc[validation_ix],va_pred)) if len(validation_ix)>1 else 0.0
+        sizes.append(int(len(subset))); train_scores.append(tr_score); validation_scores.append(va_score)
+    if len(sizes)<2:
+        return {'available':False,'reason':'Не удалось построить кривую: недостаточно данных обоих классов или наблюдений.'}
+    gap=abs(train_scores[-1]-validation_scores[-1])
+    if train_scores[-1] >= validation_scores[-1]+0.15:
+        status='Возможное переобучение'; advice='Качество на обучающих данных заметно выше контрольного. Попробуйте упростить модель, сократить число факторов или увеличить объём обучающих данных.'
+    elif train_scores[-1] < 0.5 and validation_scores[-1] < 0.5 if task_type=='classification' else train_scores[-1] < 0.2 and validation_scores[-1] < 0.2:
+        status='Возможное недообучение'; advice='Обе оценки невысоки. Проверьте информативность факторов, качество данных и возможность использовать более гибкий алгоритм.'
+    else:
+        status='Явных признаков сильного переобучения нет'; advice='Разрыв между обучающей и контрольной кривыми невелик. Оцените также метрики на независимой тестовой выборке.'
+    return {'available':True,'metric':'F1' if task_type=='classification' else 'R²','sizes':sizes,
+            'train_scores':train_scores,'validation_scores':validation_scores,
+            'validation_name':'Валидационная' if len(validation_ix) and task_type=='classification' else 'Тестовая',
+            'gap':gap,'status':status,'advice':advice}
+
+
+def shap_explanation(pipeline, background_frame, row_frame, features, task_type):
+    """Локальное SHAP-объяснение в пространстве признаков после предобработки."""
+    try:
+        import shap
+    except Exception as exc:
+        return {'available':False,'error':'SHAP недоступен. Установите зависимости командой pip install -r requirements.txt. '+str(exc)}
+    preprocessing=pipeline.named_steps.get('preprocessing')
+    estimator=pipeline.named_steps.get('model')
+    if preprocessing is None or estimator is None:
+        raise RuntimeError('Структура сохранённой модели не поддерживает объяснение SHAP.')
+    background=background_frame[features].copy()
+    if len(background)>12: background=background.sample(n=12,random_state=42)
+    transformed_background=preprocessing.transform(background)
+    transformed_row=preprocessing.transform(row_frame[features])
+    if hasattr(transformed_background,'toarray'): transformed_background=transformed_background.toarray()
+    if hasattr(transformed_row,'toarray'): transformed_row=transformed_row.toarray()
+    transformed_background=np.asarray(transformed_background,dtype=float)
+    transformed_row=np.asarray(transformed_row,dtype=float)
+    try: names=[str(x) for x in preprocessing.get_feature_names_out()]
+    except Exception: names=[f'Фактор {i+1}' for i in range(transformed_background.shape[1])]
+    def predict_fn(values):
+        values=np.asarray(values,dtype=float)
+        if task_type=='classification': return estimator.predict_proba(values)[:,1]
+        return estimator.predict(values)
+    explainer=shap.KernelExplainer(predict_fn,transformed_background)
+    values=explainer.shap_values(transformed_row,nsamples=min(150,2*min(len(names),50)+50))
+    if isinstance(values,list): values=values[-1]
+    values=np.asarray(values)
+    if values.ndim==3: values=values[0,:, -1]
+    else: values=values.reshape(-1)
+    base=np.asarray(explainer.expected_value).reshape(-1)
+    base_value=float(base[-1] if task_type=='classification' and len(base)>1 else base[0])
+    contributions=[{'feature':str(name),'value':float(value)} for name,value in zip(names,values) if np.isfinite(value)]
+    contributions.sort(key=lambda item:abs(item['value']),reverse=True)
+    contributions=contributions[:20]
+    scale=max([abs(item['value']) for item in contributions] or [0.000001])
+    return {'available':True,'method':'SHAP KernelExplainer','base_value':base_value,
+            'prediction':float(predict_fn(transformed_row)[0]),'task_type':task_type,'scale':scale,
+            'contributions':contributions,
+            'note':'Положительный вклад увеличивает выход модели, отрицательный — уменьшает. Факторы показаны после кодирования и масштабирования. Это объяснение модели, а не причинно-следственная связь.'}
+
+
 @app.post('/api/studio/train')
 def studio_train():
     cfg=request.get_json(silent=True) or {}
@@ -638,13 +1022,16 @@ def studio_train():
             raise ValueError('Целевая переменная несовместима с типом задачи.')
         allowed={'regression':['MAE','MSE','RMSE','R2'],'classification':['Accuracy','Precision','Recall','F1','ROC-AUC']}
         if task_type not in allowed: raise ValueError('Выберите тип задачи.')
-        if not selected or any(m not in allowed[task_type] for m in selected): raise ValueError('Выберите допустимые метрики.')
+        auto_metrics = cfg.get('auto_metrics') is True
+        if not auto_metrics and (not selected or any(m not in allowed[task_type] for m in selected)): raise ValueError('Выберите допустимые метрики.')
         if not features or len(features) > MAX_FACTORS:
             raise ValueError('Выберите от 1 до 200 факторов.')
         scaling=cfg.get('scaling','StandardScaler')
         encoding=cfg.get('encoding') or {}
         if not isinstance(encoding,dict): raise ValueError('Некорректные настройки кодирования.')
         data,X,y,categorical,numeric,prep,target_mapping=prepare_xy(df,target,features,task_type,encoding,scaling,dataset_type_overrides(dataset_id))
+        if auto_metrics:
+            selected = imbalance_info(y)['recommended_metrics'] if task_type == 'classification' else ['MAE', 'RMSE']
         # Исключаем строки без идентификатора пациента и целевого значения; train/val/test не пересекаются по пациентам.
         if 'patient_nbr' not in data:data['patient_nbr']=data['encounter_id'].astype(str)
         val_fraction=float(cfg.get('val_fraction',.1)) if task_type=='classification' else 0.0
@@ -665,8 +1052,15 @@ def studio_train():
             from sklearn.metrics import f1_score
             candidates=np.arange(.10,.91,.01)
             threshold=float(max(candidates,key=lambda t:f1_score(y.iloc[splits['validation']],(val_probs>=t).astype(int),zero_division=0)))
+        diagnostic_ix=splits['validation'] if len(splits['validation']) else splits['test']
+        try:
+            learning_curve_data=build_learning_curve(model,X,y,splits['train'],diagnostic_ix,task_type,threshold,int(cfg.get('seed',42)))
+        except Exception as curve_exc:
+            learning_curve_data={'available':False,'reason':'Не удалось рассчитать диагностическую кривую: '+str(curve_exc)}
         now=datetime.now().isoformat(timespec='seconds')
         model_path=MODEL_DIR/('studio_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f')+'.joblib');joblib.dump(model,model_path)
+        baseline = None
+        error_bands = []
         split_results={};split_counts={};regression_test_points=[];regression_factor_points=[];regression_scatter_feature=(numeric[0] if numeric else None)
         idmap=ensure_hospitalizations(dataset_id,source)
         try:
@@ -717,6 +1111,30 @@ def studio_train():
                                 regression_factor_points=[{'x':float(x),'y':float(y)} for x,y in factor_frame.itertuples(index=False,name=None)]
                     else:
                         probs=model.predict_proba(X.iloc[ix])[:,1]; values=evaluate_classification(yy,probs,threshold,selected)
+                    if split == 'test':
+                        training_target = y.iloc[splits['train']]
+                        if task_type == 'regression':
+                            constant = float(training_target.median())
+                            baseline = {'metric': 'MAE', 'constant': constant,
+                                        'reference': float(np.abs(yy - constant).mean()),
+                                        'model': float(np.abs(yy - pred).mean())}
+                        else:
+                            constant = int(training_target.mode().iloc[0])
+                            baseline = {'metric': 'Accuracy', 'constant': constant,
+                                        'reference': float((yy == constant).mean()),
+                                        'model': float((yy == (probs >= threshold)).mean())}
+                    if split == 'test':
+                        predictions = pred if task_type == 'regression' else probs
+                        actual = yy.to_numpy()
+                        errors = (np.abs(actual - predictions) if task_type == 'regression'
+                                  else actual != (predictions >= threshold))
+                        for group in np.array_split(np.argsort(predictions, kind='stable'), min(4, len(yy))):
+                            error_bands.append({
+                                'min': float(predictions[group[0]]),
+                                'max': float(predictions[group[-1]]),
+                                'count': len(group),
+                                'error': float(errors[group].mean()),
+                            })
                     split_results[split]=values;split_counts[split]=len(ix)
                     metric_ids={r['code']:r['id'] for r in con.execute('SELECT id,code FROM metric_catalog')}
                     patient_count=int(part['patient_nbr'].nunique()) if 'patient_nbr' in part else len(part)
@@ -739,9 +1157,10 @@ def studio_train():
         except Exception:
             model_path.unlink(missing_ok=True);raise
         return jsonify(ok=True,id=exp_id,task_type=task_type,target=target,target_mapping={str(k):v for k,v in (target_mapping or {}).items()},threshold=threshold if task_type=='classification' else None,threshold_mode=threshold_mode,threshold_tuned=threshold_tuned,
-            model_name=('Линейная регрессия (LinearRegression)' if task_type=='regression' else 'Логистическая регрессия (LogisticRegression, class_weight=balanced)'),algorithm=('LinearRegression' if task_type=='regression' else 'LogisticRegression'),features=features,preprocessing=('Числовые: медиана + '+scaling+'; категориальные: наиболее частое значение + выбранное кодирование ('+', '.join(f'{k}: {v}' for k,v in encoding.items()) or 'One-Hot по умолчанию')+')',hypothesis=str(cfg.get('hypothesis',''))[:2000],metrics=split_results,counts=split_counts,imbalance=imbalance_info(y) if task_type=='classification' else None,
+            model_name=('Линейная регрессия (LinearRegression)' if task_type=='regression' else 'Логистическая регрессия (LogisticRegression, class_weight=balanced)'),algorithm=('LinearRegression' if task_type=='regression' else 'LogisticRegression'),features=features,preprocessing=('Числовые: медиана + '+scaling+'; категориальные: наиболее частое значение + выбранное кодирование ('+', '.join(f'{k}: {v}' for k,v in encoding.items()) or 'One-Hot по умолчанию')+')',hypothesis=str(cfg.get('hypothesis',''))[:2000],metrics=split_results,baseline=baseline,error_bands=error_bands,counts=split_counts,imbalance=imbalance_info(y) if task_type=='classification' else None,
             test_scatter=regression_test_points if task_type=='regression' else None,
             factor_scatter={'feature':regression_scatter_feature,'points':regression_factor_points} if task_type=='regression' else None,
+            learning_curve=learning_curve_data,
             message=('Модель обучена. Выборки сохранены в SQLite.' if task_type=='regression' else 'Модель обучена. Train/validation/test сохранены в SQLite.'))
     except Exception as e:return jsonify(error=str(e)),400
 
@@ -1006,7 +1425,7 @@ def read_processing_config(config, features):
 @app.post('/api/preprocessing-preview/<int:task_id>')
 def preprocessing_preview(task_id):
     if task_id not in TASKS: abort(404)
-    ds=current_dataset()
+    ds=dataset_for_task(task_id)
     df=dataframe_for(ds)
     if df is None: return jsonify(error='Сначала импортируйте CSV.'),400
     try:
@@ -1033,7 +1452,7 @@ def preprocessing_preview(task_id):
 @app.post('/api/train/<int:task_id>')
 def train(task_id):
     if task_id not in TASKS: abort(404)
-    ds = current_dataset()
+    ds = dataset_for_task(task_id)
     if not ds: return jsonify(error='Сначала импортируйте датасет на главной странице.'),400
     df = dataframe_for(ds)
     if df is None: return jsonify(error='Исходный CSV недоступен.'),400

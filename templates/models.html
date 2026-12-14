@@ -1,0 +1,64 @@
+{% extends 'base.html' %}
+{% block title %}Готовые модели · DiaMed Analytics{% endblock %}
+{% block crumb %}Готовые модели{% endblock %}
+{% block body %}
+<div class="ready-page">
+  <div class="ready-heading"><div><span class="ready-eyebrow">ПРОГНОЗ БЕЗ НАСТРОЕК</span><h1>Каталог готовых моделей</h1><p>Выберите, что хотите оценить. Мы подготовим форму с нужным количеством факторов, а алгоритм и обработка данных уже настроены.</p></div></div>
+  <div class="ready-notice"><strong>Как это работает?</strong><span>Вы выбираете задачу → заполняете все поля → получаете прогноз с пояснением. Добавлять или удалять факторы не требуется.</span></div>
+  <section class="ready-form-card ready-catalog-tools">
+    <div><h2>Проверить модель из базы данных</h2>
+    <form action="{{ url_for('pretrained_models') }}" method="get">
+      <label>Обученная модель<select name="model_id" required>
+        <option value="">Выберите модель</option>
+        {% for item in models if item.kind == 'universal' and item.ready %}
+        <option value="{{ item.id }}">№{{ item.experiment_id }} · {{ item.task.title }} · {{ item.count }} факторов</option>
+        {% endfor %}
+      </select></label>
+      <button class="ready-primary">Открыть форму прогноза</button>
+    </form>
+    </div><div><h2>Обучить модель на другом наборе</h2>
+    <form action="{{ url_for('studio') }}" method="get">
+      <label>Импортированный набор<select name="dataset_id" required>
+        {% for dataset in datasets %}<option value="{{ dataset.id }}">{{ dataset.name }}</option>{% endfor %}
+      </select></label>
+      <button class="ready-secondary">Настроить обучение</button>
+    </form>
+    <form action="{{ url_for('import_data') }}" method="post" enctype="multipart/form-data">
+      <input type="hidden" name="source" value="models">
+      <label>Новый датасет CSV<input name="csv_file" type="file" accept=".csv,text/csv" required></label>
+      <button class="ready-secondary">Загрузить и настроить обучение</button>
+    </form>
+    </div>
+  </section>
+  {% if has_removable_models %}
+  <form id="remove-ready-models" method="post" action="{{ url_for('remove_ready_models') }}">
+    <button class="ready-secondary" type="submit">Удалить отмеченные из готовых моделей</button>
+    <p class="muted">Отметьте нужные модели в карточках. Эксперименты останутся в истории.</p>
+  </form>
+  {% endif %}
+  <div class="ready-model-grid">
+    {% for item in models %}
+    <article class="ready-model-card">
+      <div class="ready-model-top"><span class="ready-model-symbol">{% if item.kind == 'universal' %}⚙{% elif item.id == 1 %}◷{% else %}✚{% endif %}</span><span class="ready-status {% if item.ready %}is-ready{% else %}is-waiting{% endif %}">{% if item.ready %}Модель доступна{% else %}Недоступна{% endif %}</span></div>
+      <div class="ready-model-number">{% if item.teaching_number %}УЧЕБНАЯ МОДЕЛЬ 0{{ item.teaching_number }}{% elif item.kind == 'universal' %}УНИВЕРСАЛЬНЫЙ ЭКСПЕРИМЕНТ №{{ item.experiment_id }}{% else %}УЧЕБНАЯ МОДЕЛЬ 0{{ item.id }}{% endif %}</div>
+      <h2>{{ item.task.title }}</h2>
+      {% if item.kind == 'universal' and not item.teaching_number %}
+        <label><input type="checkbox" name="model_id" value="{{ item.id }}" form="remove-ready-models">
+          Отметить для удаления из каталога
+        </label>
+      {% endif %}
+      <p>{{ item.description }}</p>
+      <div class="ready-factor-count"><strong>{{ item.count }}</strong><span>полей для заполнения</span></div>
+      {% if item.error %}<div class="ready-error">{{ item.error }}</div>{% endif %}
+      {% if item.ready %}
+        {% if item.kind == 'universal' %}<a class="ready-primary" href="{{ url_for('universal_model_form',model_id=item.id) }}">Использовать модель <span>→</span></a>{% else %}<a class="ready-primary" href="{{ url_for('pretrained_model_form',task_id=item.id) }}">Выбрать модель <span>→</span></a>{% endif %}
+      {% else %}
+        <div class="ready-help">{% if item.kind == 'universal' %}Файл обученной модели недоступен. Повторно обучите эксперимент в универсальном разделе.{% elif item.dataset %}Не удалось подготовить модель на текущем наборе данных.{% else %}Сначала импортируйте исходный Diabetes CSV на главной странице. После этого модели будут подготовлены автоматически.{% endif %}</div>
+        <a class="ready-secondary" href="{{ url_for('home') }}">Перейти к данным →</a>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  <p class="ready-disclaimer">Модели предназначены для учебных и исследовательских экспериментов. Прогнозы не являются медицинским заключением и не должны использоваться для принятия клинических решений.</p>
+</div>
+{% endblock %}

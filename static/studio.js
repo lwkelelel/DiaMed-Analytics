@@ -29,6 +29,9 @@ if(replaceInput&&replaceButton&&replaceStatus){
    const d=await api(`/api/studio/dataset/${encodeURIComponent(datasetId)}/replace`,{method:'POST',body:form});
    replaceStatus.textContent=`${d.message||'Содержимое датасета обновлено.'} ${d.rows} строк, ${d.columns} столбцов.`;
    replaceInput.value='';
+   const updatedOption = Array.from(datasetSelector.options).find(option => option.value === datasetId);
+   if (updatedOption) updatedOption.dataset.userUploaded = '1';
+   updateDatasetDeleteButton();
    await loadDataset();
   }catch(e){
    console.error('Ошибка замены CSV:',e);
@@ -38,6 +41,37 @@ if(replaceInput&&replaceButton&&replaceStatus){
   }
  });
 }
+const datasetSelector = $('#studio-dataset');
+const deleteDatasetButton = $('#delete-dataset');
+function updateDatasetDeleteButton() {
+ deleteDatasetButton.hidden = datasetSelector.selectedOptions[0]?.dataset.userUploaded !== '1';
+}
+datasetSelector.addEventListener('change', updateDatasetDeleteButton);
+updateDatasetDeleteButton();
+deleteDatasetButton.addEventListener('click', async () => {
+ const option = datasetSelector.selectedOptions[0];
+ if (!option || !window.confirm(`Удалить из списка ${option.textContent.trim()}? Связанные эксперименты сохранятся.`)) return;
+ const status = $('#dataset-delete-status');
+ deleteDatasetButton.disabled = true;
+ datasetSelector.disabled = true;
+ status.textContent = 'Удаление датасета…';
+ try {
+  const result = await api(`/api/studio/dataset/${encodeURIComponent(option.value)}/delete`, {method:'POST'});
+  if (!result.ok || String(result.dataset_id) !== option.value) {
+   throw Error('Сервер не подтвердил удаление выбранного датасета.');
+  }
+  option.remove();
+  for (const id of ['dataset-columns','dataset-preview','data-analysis']) $('#'+id).replaceChildren();
+  $('#dataset-summary').textContent = datasetSelector.value ? 'Загрузка структуры датасета…' : 'Загрузите CSV или выберите готовый датасет.';
+  datasetSelector.dispatchEvent(new Event('change'));
+  status.textContent = result.message;
+ } catch (error) {
+  status.textContent = `Не удалось удалить датасет: ${error.message}`;
+ } finally {
+  datasetSelector.disabled = false;
+  deleteDatasetButton.disabled = false;
+ }
+});
 const escapeHtml=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const metricOptions={regression:[['MSE','MSE — средняя квадратичная ошибка'],['MAE','MAE — средняя абсолютная ошибка'],['RMSE','RMSE — корень из MSE'],['R2','R² — коэффициент детерминации']],classification:[['Accuracy','Accuracy — доля правильных ответов'],['Precision','Precision — точность положительных прогнозов'],['Recall','Recall — полнота положительного класса'],['F1','F1 — баланс Precision и Recall'],['ROC-AUC','ROC-AUC — площадь под ROC-кривой']]};
 async function api(url,options={}){const r=await fetch(url,options);const contentType=r.headers.get('content-type')||'';let d;if(contentType.includes('application/json')){try{d=await r.json();}catch(_){throw Error(`Сервер вернул повреждённый JSON (HTTP ${r.status}).`);}}else{const body=(await r.text()).slice(0,240).replace(/\s+/g,' ').trim();console.error('Ожидался JSON от API:',url,r.status,body);throw Error(`Сервер вернул не JSON, а HTML/текст (HTTP ${r.status}). Проверьте журнал Flask. ${body?`Ответ: ${body}`:''}`);}if(!r.ok)throw Error(d?.error||d?.message||`Ошибка запроса (HTTP ${r.status})`);return d;}
@@ -68,11 +102,15 @@ async function previewStudioPreprocessing(){
  finally{if(requestToken===previewRequestToken)button.disabled=false;}
 }
 function refreshCount(){const n=checkedFeatures().length;$('#factor-count').textContent=`Выбрано: ${n} / 200`;document.querySelectorAll('.studio-factor').forEach(x=>x.disabled=!x.checked&&n>=200);}
-function renderMetrics(){const available=metricOptions[state.taskType];const options=state.taskType==='classification'&&state.imbalance?.imbalanced?available.filter(([code])=>code!=='Accuracy'):available;const defaults=state.taskType==='regression'?['MAE']:(state.imbalance?.recommended_metrics||['Accuracy']);
- const previous=state.metrics.filter(m=>options.some(([code])=>code===m));const selected=previous.length?previous:defaults;state.metrics=selected;
- $('#metric-select').innerHTML=options.map(([code,label])=>`<label class="metric-choice"><input type="checkbox" value="${code}" ${selected.includes(code)?'checked':''}><span title="${({'MAE':'Средняя абсолютная ошибка в единицах Y. Меньше — лучше; отдельные большие ошибки влияют линейно.','RMSE':'Корень из MSE в исходных единицах Y; сильнее реагирует на большие ошибки и выбросы.','R2':'Доля вариации Y, объяснённая моделью; ближе к 1 — лучше.','Accuracy':'Доля верных прогнозов; может вводить в заблуждение при дисбалансе.','Precision':'Среди прогнозов класса 1 какая доля действительно относится к классу 1.','Recall':'Какую долю реальных объектов класса 1 модель обнаружила.','F1':'Гармоническое среднее Precision и Recall.','ROC-AUC':'Качество ранжирования классов по вероятностям; не зависит от одного порога.'})[code]||label}">${label}</span></label>`).join('');
+function renderMetrics(){
+ const options=metricOptions[state.taskType];
+ const auto=$('#auto-metrics').checked;
+ const recommended=state.taskType==='regression'?['MAE','RMSE']:(state.imbalance?.recommended_metrics||[]);
+ const selected=auto?recommended:state.metrics.filter(m=>options.some(([code])=>code===m));
+ state.metrics=selected;
+ $('#metric-select').innerHTML=options.map(([code,label])=>`<label class="metric-choice"><input type="checkbox" value="${code}" ${selected.includes(code)?'checked':''} ${auto?'disabled':''}><span title="${({'MAE':'Средняя абсолютная ошибка в единицах Y. Меньше — лучше; отдельные большие ошибки влияют линейно.','RMSE':'Корень из MSE в исходных единицах Y; сильнее реагирует на большие ошибки и выбросы.','R2':'Доля вариации Y, объяснённая моделью; ближе к 1 — лучше.','Accuracy':'Доля верных прогнозов; может вводить в заблуждение при дисбалансе.','Precision':'Среди прогнозов класса 1 какая доля действительно относится к классу 1.','Recall':'Какую долю реальных объектов класса 1 модель обнаружила.','F1':'Гармоническое среднее Precision и Recall.','ROC-AUC':'Качество ранжирования классов по вероятностям; не зависит от одного порога.'})[code]||label}">${label}</span></label>`).join('');
  $('#metric-select').querySelectorAll('input').forEach(x=>x.addEventListener('change',()=>state.metrics=[...$('#metric-select').querySelectorAll('input:checked')].map(y=>y.value)));
- $('#metric-recommendation').textContent=state.taskType==='classification'?(state.imbalance?.recommendation||'Выберите метрики классификации; доступны Accuracy, Precision, Recall, F1 и ROC-AUC.'):'Для регрессии доступны MAE, MSE, RMSE и R². MAE даёт среднюю абсолютную ошибку и меньше штрафует отдельные крупные отклонения; RMSE сильнее подчёркивает крупные ошибки. MSE измеряет среднюю квадратичную ошибку.';
+ $('#metric-recommendation').textContent=state.taskType==='classification'?(state.imbalance?.recommendation||'Выберите метрики классификации; доступны Accuracy, Precision, Recall, F1 и ROC-AUC.'):'MAE показывает среднюю абсолютную ошибку, а RMSE сильнее учитывает крупные промахи. Обе метрики выражены в единицах цели.';
 }
 function renderFactors(){
  const currentlyChecked=[...document.querySelectorAll('#studio-factors .studio-factor:checked')].map(x=>x.value);
@@ -100,7 +138,7 @@ function updateTargetList(){const list=state.targetOptions[state.taskType]||[];c
  $('#excluded-columns').textContent=unavailable.length?'Недоступны как цель для этой задачи: '+unavailable.join(', '):'';
  $('#excluded-columns').hidden=!unavailable.length;renderFactors();if(state.taskType==='classification'){ $('#threshold-settings').hidden=false;$('#regression-metric-help').hidden=true;renderMetrics();checkImbalance();}else{$('#threshold-settings').hidden=true;$('#regression-metric-help').hidden=false;state.imbalance=null;$('#imbalance-panel').hidden=true;renderMetrics();}}
 let imbalanceRequest=0;
-async function checkImbalance(){const request=++imbalanceRequest;const target=$('#target-column').value;$('#imbalance-panel').hidden=true;state.imbalance=null;if(!target){renderMetrics();return;}try{const d=await api('/api/studio/imbalance',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dataset_id:Number(state.datasetId),target})});if(request!==imbalanceRequest||state.taskType!=='classification')return;state.imbalance=d.imbalance;state.metrics=[];$('#imbalance-panel').hidden=false;$('#imbalance-panel').innerHTML=`<b>Проверка дисбаланса классов</b><p>Кодирование цели: ${Object.entries(d.target_mapping||{}).map(([label,value])=>`${escapeHtml(label)} → ${value}`).join('; ')}</p><p>Класс 0: ${d.imbalance.counts['0'].toLocaleString('ru-RU')} · Класс 1: ${d.imbalance.counts['1'].toLocaleString('ru-RU')}</p><p>Отношение большинства к меньшинству: ${d.imbalance.ratio}:1 · доля меньшего класса: ${d.imbalance.minority_share}%</p><strong>${d.imbalance.imbalanced?'Обнаружен дисбаланс (отношение ≥ 1,5:1).':'Существенный дисбаланс не обнаружен.'}</strong><p>${escapeHtml(d.imbalance.recommendation||'')}</p>`;renderMetrics();}catch(e){if(request!==imbalanceRequest||state.taskType!=='classification')return;$('#imbalance-panel').hidden=false;$('#imbalance-panel').textContent=e.message;}}
+async function checkImbalance(){const request=++imbalanceRequest;const target=$('#target-column').value;$('#imbalance-panel').hidden=true;state.imbalance=null;if(!target){renderMetrics();return;}try{const d=await api('/api/studio/imbalance',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dataset_id:Number(state.datasetId),target})});if(request!==imbalanceRequest||state.taskType!=='classification')return;state.imbalance=d.imbalance;$('#imbalance-panel').hidden=false;$('#imbalance-panel').innerHTML=`<b>Проверка дисбаланса классов</b><p>Кодирование цели: ${Object.entries(d.target_mapping||{}).map(([label,value])=>`${escapeHtml(label)} → ${value}`).join('; ')}</p><p>Класс 0: ${d.imbalance.counts['0'].toLocaleString('ru-RU')} · Класс 1: ${d.imbalance.counts['1'].toLocaleString('ru-RU')}</p><p>Отношение большинства к меньшинству: ${d.imbalance.ratio}:1 · доля меньшего класса: ${d.imbalance.minority_share}%</p><strong>${d.imbalance.imbalanced?'Обнаружен дисбаланс (отношение ≥ 1,5:1).':'Существенный дисбаланс не обнаружен.'}</strong><p>${escapeHtml(d.imbalance.recommendation||'')}</p>`;renderMetrics();}catch(e){if(request!==imbalanceRequest||state.taskType!=='classification')return;$('#imbalance-panel').hidden=false;$('#imbalance-panel').textContent=e.message;}}
 function histogramSvg(item){const bins=item.histogram||[];if(!bins.length)return '<p class="chart-empty">Нет данных для гистограммы</p>';const max=Math.max(1,...bins.map(x=>x.count));const w=520,h=190,left=34,bottom=34,top=12,plotH=h-top-bottom,barW=(w-left-12)/bins.length;return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Гистограмма ${escapeHtml(item.name)}"><line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#9aa9bd"/><line x1="${left}" y1="${h-bottom}" x2="${w-8}" y2="${h-bottom}" stroke="#9aa9bd"/>${bins.map((b,i)=>{const bh=b.count/max*plotH,x=left+i*barW+2;return `<rect x="${x}" y="${h-bottom-bh}" width="${Math.max(2,barW-4)}" height="${bh}" rx="3" fill="#6485df"><title>${escapeHtml(b.label)}: ${b.count}</title></rect>`}).join('')}<text x="${left}" y="${h-10}" font-size="10" fill="#718099">${escapeHtml(String(item.min??''))}</text><text x="${w-10}" y="${h-10}" text-anchor="end" font-size="10" fill="#718099">${escapeHtml(String(item.max??''))}</text></svg>`;}
 function categorySvg(item){const entries=Object.entries(item.top_values||{}).slice(0,8);if(!entries.length)return '<p class="chart-empty">Нет категорий для отображения</p>';const max=Math.max(1,...entries.map(x=>x[1]));return `<div class="category-bars">${entries.map(([name,count])=>`<div class="category-bar-row"><span title="${escapeHtml(name)}">${escapeHtml(name)}</span><div><i style="width:${count/max*100}%"></i></div><b>${count}</b></div>`).join('')}</div>`;}
 function correlationSvg(correlation){const names=correlation?.columns||[],values=correlation?.values||[];if(!names.length)return '<p class="chart-empty">Недостаточно числовых факторов</p>';const cell=Math.max(30,Math.min(48,500/names.length)),left=130,top=12,w=left+cell*names.length+8,h=top+cell*names.length+8;return `<div class="correlation-scroll"><svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Матрица корреляций">${names.map((name,i)=>`<text x="${left-8}" y="${top+i*cell+cell*.62}" text-anchor="end" font-size="${names.length>7?9:10}" fill="#60738e">${escapeHtml(name.length>18?name.slice(0,16)+'…':name)}</text>`).join('')}${values.map((row,i)=>row.map((v,j)=>{const value=Number(v)||0;const opacity=Math.abs(value);const fill=value>=0?`rgba(66,103,217,${.12+opacity*.78})`:`rgba(224,112,112,${.12+opacity*.78})`;return `<rect x="${left+j*cell}" y="${top+i*cell}" width="${cell-2}" height="${cell-2}" rx="3" fill="${fill}"><title>${escapeHtml(names[i])} × ${escapeHtml(names[j])}: ${v??'нет данных'}</title></rect><text x="${left+j*cell+cell/2}" y="${top+i*cell+cell*.62}" text-anchor="middle" font-size="9" fill="${opacity>.55?'white':'#34445d'}">${v===null?'—':Number(v).toFixed(2)}</text>`}).join('')).join('')}</svg></div>`;}
@@ -152,13 +190,69 @@ function regressionScatter(points){
  svg+=`<text x="${(L+W-R)/2}" y="${H-8}" text-anchor="middle" font-size="12" fill="#647893">Фактическое значение</text><text transform="translate(16 ${(T+H-B)/2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#647893">Прогноз модели</text></svg>`;
  return `<div class="scatter-legend"><span><i></i> Тестовые наблюдения (${sampled.length.toLocaleString('ru-RU')})</span><span class="ideal-line">— Идеальный прогноз</span></div>${svg}`;
 }
-async function train(){const features=checkedFeatures(),target=$('#target-column').value;if(!target)return alert('Выберите целевую переменную.');if(!features.length)return alert('Выберите хотя бы один фактор.');if(features.length>200)return alert('Максимум 200 факторов.');if(!state.metrics.length)return alert('Выберите хотя бы одну метрику.');
+
+function learningCurveSvg(curve){
+ if(!curve?.available){$('#learning-curve-status').textContent=curve?.reason||'Не удалось построить кривую обучаемости.';$('#learning-curve-chart').innerHTML='';return;}
+ const n=curve.sizes.length,all=[...curve.train_scores,...curve.validation_scores],lo=Math.min(0,...all),hi=Math.max(1,...all),W=740,H=300,L=62,R=24,T=20,B=48;
+ const px=i=>L+i/(n-1)*(W-L-R),py=v=>H-B-(v-lo)/(hi-lo||1)*(H-T-B);
+ let svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Кривая обучаемости модели">`;
+ for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=py(v);svg+=`<line x1="${L}" y1="${y}" x2="${W-R}" y2="${y}" stroke="#e8eff9"/><text x="${L-10}" y="${y+4}" text-anchor="end" font-size="11" fill="#74839d">${v.toFixed(2)}</text>`;}
+ const line=(arr,color)=>`<polyline fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${arr.map((v,i)=>`${px(i)},${py(v)}`).join(' ')}"/>`;
+ svg+=line(curve.train_scores,'#5879dc')+line(curve.validation_scores,'#20a58c');
+ for(let i=0;i<n;i++){svg+=`<circle cx="${px(i)}" cy="${py(curve.train_scores[i])}" r="4" fill="#5879dc"><title>Обучающая: ${curve.train_scores[i].toFixed(3)}</title></circle><circle cx="${px(i)}" cy="${py(curve.validation_scores[i])}" r="4" fill="#20a58c"><title>Контрольная: ${curve.validation_scores[i].toFixed(3)}</title></circle><text x="${px(i)}" y="${H-B+20}" text-anchor="middle" font-size="10" fill="#74839d">${curve.sizes[i].toLocaleString('ru-RU')}</text>`;}
+ svg+=`<text x="${(L+W-R)/2}" y="${H-7}" text-anchor="middle" font-size="11" fill="#647893">Количество обучающих наблюдений</text></svg>`;
+ $('#learning-curve-chart').innerHTML=`<div class="learning-legend"><span><i class="train-dot"></i> Обучающая выборка</span><span><i class="valid-dot"></i> ${escapeHtml(curve.validation_name)} выборка</span><b>Метрика: ${escapeHtml(curve.metric)}</b></div>${svg}`;
+ $('#learning-curve-status').innerHTML=`<b>${escapeHtml(curve.status)}</b><p>${escapeHtml(curve.advice)}</p><small>Разрыв между оценками на полном объёме: ${Number(curve.gap).toFixed(3)}.</small>`;
+}
+
+async function train(){const features=checkedFeatures(),target=$('#target-column').value;if(!target)return alert('Выберите целевую переменную.');if(!features.length)return alert('Выберите хотя бы один фактор.');if(features.length>200)return alert('Максимум 200 факторов.');if(!$('#auto-metrics').checked&&!state.metrics.length)return alert('Выберите хотя бы одну метрику.');
  const btn=$('#run-experiment');btn.disabled=true;$('#train-status').textContent='Формирование выборок и обучение модели…';$('#results-panel').hidden=true;
- try{const mode=document.querySelector('input[name="threshold-mode"]:checked')?.value||'auto';const cfg={dataset_id:Number(state.datasetId),task_type:state.taskType,target,features,metrics:state.metrics,test_fraction:Number($('#test-fraction').value)/100,val_fraction:Number($('#val-fraction').value)/100,encoding:selectedEncoding(),scaling:document.querySelector('#studio-scaling').value,seed:Number($('#seed').value),threshold:Number($('#threshold').value),threshold_mode:mode,hypothesis:$('#hypothesis').value};
+ try{const mode=document.querySelector('input[name="threshold-mode"]:checked')?.value||'auto';const cfg={dataset_id:Number(state.datasetId),task_type:state.taskType,target,features,metrics:state.metrics,auto_metrics:$('#auto-metrics').checked,test_fraction:Number($('#test-fraction').value)/100,val_fraction:Number($('#val-fraction').value)/100,encoding:selectedEncoding(),scaling:document.querySelector('#studio-scaling').value,seed:Number($('#seed').value),threshold:Number($('#threshold').value),threshold_mode:mode,hypothesis:$('#hypothesis').value};
  const d=await api('/api/studio/train',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)});state.experimentId=d.id;
  const history=$('#saved-experiment');
  history.add(new Option(`№${d.id} · ${d.target}`,d.id),1);
  history.value=d.id;$('#results-panel').hidden=false;$('#experiment-id').textContent='Эксперимент №'+d.id;$('#result-summary').textContent=d.message+' Модель: '+d.model_name+'. Цель: '+d.target+'. Факторы: '+features.length+'.';$('#result-hypothesis').innerHTML=`<div class="result-details"><div class="result-detail hypothesis-detail"><span class="result-detail-label">Гипотеза</span><div class="result-detail-value">${escapeHtml(d.hypothesis||'Не задана пользователем.')}</div></div><div class="result-detail-grid"><div class="result-detail"><span class="result-detail-label">Модель</span><div class="result-detail-value">${escapeHtml(d.model_name||'—')}</div></div><div class="result-detail"><span class="result-detail-label">Тип задачи</span><div class="result-detail-value">${d.task_type==='regression'?'Линейная регрессия':'Бинарная классификация'}</div></div><div class="result-detail"><span class="result-detail-label">Целевая переменная</span><div class="result-detail-value result-code">${escapeHtml(d.target||'—')}</div></div><div class="result-detail"><span class="result-detail-label">Факторы · ${d.features.length}</span><div class="result-detail-value result-code">${d.features.map(escapeHtml).join(', ')}</div></div></div><div class="result-detail preprocessing-detail"><span class="result-detail-label">Предобработка данных</span><div class="result-detail-value">${escapeHtml(d.preprocessing||'—')}</div></div></div>`;
+ const bands = d.error_bands || [];
+ const isClass = d.task_type === 'classification';
+ const bandLabel = isClass ? 'Вероятность класса 1' : 'Диапазон прогноза';
+ const errorLabel = isClass ? 'Доля ошибок' : 'MAE';
+ const formatBand = value => isClass ? (value*100).toFixed(1)+'%' : value.toFixed(2);
+ $('#error-bands').innerHTML = bands.length ? `<h3>Где модель ошибается чаще</h3>
+   <p class="muted">Тестовые записи отсортированы по прогнозу и разделены на группы примерно одинакового размера. Границы соседних групп могут совпадать.</p>
+   <div class="table-wrap"><table class="data-table"><thead><tr><th>${bandLabel}</th><th>Строк</th><th>${errorLabel}</th></tr></thead><tbody>
+   ${bands.map(row=>`<tr><td>${formatBand(row.min)} – ${formatBand(row.max)}</td><td>${row.count}</td><td>${formatBand(row.error)}</td></tr>`).join('')}
+   </tbody></table></div>` : '';
+ const baseline = d.baseline;
+ const baselinePanel = $('#baseline-result');
+ baselinePanel.hidden = !baseline;
+ if (baseline) {
+  const classification = baseline.metric === 'Accuracy';
+  const formatScore = value => classification ? (value * 100).toFixed(2) + '%' : value.toFixed(4);
+  const improvement = classification ? baseline.model - baseline.reference : baseline.reference - baseline.model;
+  const difference = classification ? (Math.abs(improvement) * 100).toFixed(2) + ' п. п.' : Math.abs(improvement).toFixed(4) + ' ед. целевого признака';
+  const conclusion = Math.abs(improvement) < 0.00005
+   ? 'Оценки практически совпадают.'
+   : `По этой метрике модель ${improvement > 0 ? 'лучше' : 'хуже'} базового прогноза на ${difference}.`;
+  baselinePanel.innerHTML = `
+   <h3>Сравнение с базовым прогнозом</h3>
+   <div class="metric-grid">
+    <div class="metric-item"><small>Модель · ${baseline.metric}</small><strong>${formatScore(baseline.model)}</strong></div>
+    <div class="metric-item"><small>Базовый прогноз · ${baseline.metric}</small><strong>${formatScore(baseline.reference)}</strong></div>
+   </div>
+   <p><b>${conclusion}</b></p>
+   <details open>
+    <summary>Как это работает</summary>
+    <ol>
+     <li>${classification
+      ? `На обучающей выборке находим самый частый класс — ${baseline.constant}. Базовое правило присваивает этот класс каждой записи.`
+      : `На обучающей выборке находим медиану целевого признака — ${baseline.constant.toFixed(2)}. Базовое правило выдаёт это число для каждой записи.`}</li>
+     <li>Запускаем модель и базовое правило на одних и тех же тестовых записях. Сравниваем каждый прогноз с фактическим значением.</li>
+     <li>${classification
+      ? 'Accuracy — доля верных ответов. Чем она выше, тем лучше. Разницу между долями показываем в процентных пунктах. При дисбалансе классов также смотрим на Precision, Recall и F1.'
+      : 'MAE — среднее абсолютное отклонение от фактического значения. Чем оно меньше, тем лучше. Разница показывает, на сколько единиц цели в среднем изменилась ошибка.'}</li>
+    </ol>
+   </details>`;
+ }
  $('#result-metrics').innerHTML=`<div class="sample-overview">${Object.entries(d.counts).filter(([k,v])=>v>0).map(([k,v])=>`<div><b>${v.toLocaleString('ru-RU')}</b><small>${({train:'Обучающих',validation:'Валидационных',test:'Тестовых'})[k]} строк</small></div>`).join('')}</div>`+Object.entries(d.metrics).map(([split,metrics])=>`<div class="panel metric-split"><h4>${({train:'Обучающая',validation:'Валидационная',test:'Тестовая'})[split]} · ${d.counts[split]} строк</h4><div class="metric-grid">${Object.entries(metrics).filter(([k])=>k!=='confusion_matrix').map(([k,v])=>`<div class="metric-item"><small>${k}</small><strong>${v===null?'—':Number(v).toFixed(4)}</strong></div>`).join('')}</div>${metrics.confusion_matrix?`<p class="muted">Матрица ошибок: TN ${metrics.confusion_matrix.tn} · FP ${metrics.confusion_matrix.fp} · FN ${metrics.confusion_matrix.fn} · TP ${metrics.confusion_matrix.tp}</p>`:''}</div>`).join('');
 
  $('#regression-scatter-panel').hidden=state.taskType!=='regression';
@@ -168,6 +262,7 @@ async function train(){const features=checkedFeatures(),target=$('#target-column
    const factorPlot=d.factor_scatter||{};
    $('#regression-factor-scatter').innerHTML=factorScatter(factorPlot.points||[],factorPlot.feature||'Числовой фактор X');
  }
+ learningCurveSvg(d.learning_curve);
  $('#result-imbalance').innerHTML=d.imbalance?`<p class="info-strip">Дисбаланс: ${d.imbalance.ratio}:1; доля меньшего класса ${d.imbalance.minority_share}%.</p>`:'';
  $('#threshold-result').innerHTML=d.threshold!==null?`<p class="info-strip"><b>Порог классификации: ${d.threshold.toFixed(2)}</b> — ${d.threshold_mode==='auto'?(d.threshold_tuned?'подобран на валидационной выборке по F1':'оставлен 0.50, так как валидационная выборка не сформирована'):'задан пользователем вручную'} и применён при расчёте метрик.</p>`:'';
  $('#train-status').textContent='Сохранено в SQLite. Ниже можно открыть каждую выборку.';await loadSamples('train');showStep(3);$('#results-panel').scrollIntoView({behavior:'smooth',block:'start'});
@@ -202,7 +297,7 @@ $('#studio-predict-button').addEventListener('click',async()=>{
  try{
   const d=await api(`/api/studio/experiment/${state.experimentId}/predict`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({encounter_id:encounterId})});
   const classification=Object.prototype.hasOwnProperty.call(d,'predicted_class');
-  out.innerHTML=`<div class="prediction-result"><div><small>${classification?'Предсказанный класс':'Прогноз модели'}</small><strong>${classification?d.predicted_class:Number(d.prediction).toFixed(4)}</strong></div>${classification?`<p>Вероятность класса 1: <b>${(d.probability_class_1*100).toFixed(2)}%</b> · порог: ${d.threshold.toFixed(2)}</p>`:''}<p>Фактическое значение Y: <b>${escapeHtml(d.actual??'не указано')}</b></p><p>Запись: <b>${escapeHtml(d.encounter_id)}</b></p><details><summary>Значения факторов</summary><div class="prediction-features">${Object.entries(d.features).map(([k,v])=>`<div><span>${escapeHtml(k)}</span><b>${escapeHtml(v??'—')}</b></div>`).join('')}</div></details></div>`;
+  out.innerHTML=`<div class="prediction-result"><div><small>${classification?'Предсказанный класс':'Прогноз модели'}</small><strong>${classification?d.predicted_class:Number(d.prediction).toFixed(4)}</strong></div><dl class="prediction-facts">${classification?`<div><dt>Вероятность класса 1</dt><dd>${(d.probability_class_1*100).toFixed(2)}%</dd></div><div><dt>Порог</dt><dd>${d.threshold.toFixed(2)}</dd></div>`:''}<div><dt>Фактическое Y</dt><dd>${escapeHtml(d.actual??'не указано')}</dd></div><div><dt>Запись</dt><dd>${escapeHtml(d.encounter_id)}</dd></div></dl><details><summary>Значения факторов</summary><div class="prediction-features">${Object.entries(d.features).map(([k,v])=>`<div><span>${escapeHtml(k)}</span><b>${escapeHtml(v??'—')}</b></div>`).join('')}</div></details></div>`;
  }catch(e){out.innerHTML=`<div class="empty">Ошибка прогноза: ${escapeHtml(e.message)}</div>`;}
  finally{button.disabled=false;}
 });
@@ -266,6 +361,7 @@ $('#edit-experiment').addEventListener('click',async()=>{
   document.querySelectorAll('input[name="threshold-mode"]').forEach(radio=>{radio.checked=radio.value===d.threshold_mode;});
   $('#threshold').disabled=d.threshold_mode==='auto';
   if(d.task_type==='classification')await checkImbalance();
+  $('#auto-metrics').checked=false;
   state.metrics=d.metrics;
   renderMetrics();
   updateSplit();
@@ -279,5 +375,5 @@ $('#edit-experiment').addEventListener('click',async()=>{
 });
 
 document.querySelectorAll('.studio-steps [data-step]').forEach(b=>b.addEventListener('click',()=>showStep(Number(b.dataset.step))));$('#toggle-analysis').addEventListener('click',()=>{const el=$('#data-analysis');el.hidden=!el.hidden;$('#toggle-analysis').textContent=el.hidden?'Показать анализ данных':'Скрыть анализ данных';});$('#data-analysis').hidden=false;showStep(0);
-$('#task-type').addEventListener('change',()=>{state.taskType=$('#task-type').value;updateTargetList();updateSplit();});$('#target-column').addEventListener('change',()=>{renderFactors();if(state.taskType==='classification')checkImbalance();});$('#saved-experiment').addEventListener('change',()=>{state.experimentId=Number($('#saved-experiment').value)||null;state.sampleLoaded=false;if(state.experimentId){loadStudioInterpretation();loadSamples('train');}});$('#studio-dataset').addEventListener('change',()=>{state.experimentId=null;state.sampleLoaded=false;state.selectedFeatures=[];$('#studio-processing-preview').innerHTML='<div class="empty">Выберите цель и факторы, затем перейдите к созданию модели.</div>';loadDataset();});$('#reload-dataset').addEventListener('click',loadDataset);$('#select-all-factors').addEventListener('click',()=>{const boxes=[...document.querySelectorAll('#studio-factors .studio-factor')];boxes.filter(x=>!x.disabled).slice(0,200).forEach(x=>{x.checked=true;});state.selectedFeatures=checkedFeatures();refreshCount();if(boxes.length>200)$('#factor-count').textContent=`Выбрано: ${checkedFeatures().length} / 200 (доступны первые 200)`;});$('#clear-factors').addEventListener('click',()=>{document.querySelectorAll('#studio-factors .studio-factor').forEach(x=>x.checked=false);state.selectedFeatures=[];refreshCount();});$('#test-fraction').addEventListener('input',updateSplit);$('#val-fraction').addEventListener('input',updateSplit);$('#threshold').addEventListener('input',()=>$('#threshold-value').textContent=Number($('#threshold').value).toFixed(2));document.querySelectorAll('input[name="threshold-mode"]').forEach(x=>x.addEventListener('change',()=>$('#threshold').disabled=x.value==='auto'&&x.checked));$('#run-experiment').addEventListener('click',train);$('#studio-preview-processing').addEventListener('click',previewStudioPreprocessing);$('#prev-step').addEventListener('click',()=>showStep(Number(document.querySelector('.studio-steps [data-step].active')?.dataset.step||0)-1));$('#next-step').addEventListener('click',()=>showStep(Number(document.querySelector('.studio-steps [data-step].active')?.dataset.step||0)+1));document.querySelectorAll('[data-split]').forEach(b=>b.addEventListener('click',()=>loadSamples(b.dataset.split)));updateSplit();$('#threshold').disabled=true;if(state.datasetId)loadDataset();
+$('#task-type').addEventListener('change',()=>{state.taskType=$('#task-type').value;updateTargetList();updateSplit();});$('#target-column').addEventListener('change',()=>{renderFactors();if(state.taskType==='classification')checkImbalance();});$('#saved-experiment').addEventListener('change',()=>{state.experimentId=Number($('#saved-experiment').value)||null;state.sampleLoaded=false;if(state.experimentId){loadStudioInterpretation();loadSamples('train');}});$('#studio-dataset').addEventListener('change',()=>{state.experimentId=null;state.sampleLoaded=false;state.selectedFeatures=[];$('#studio-processing-preview').innerHTML='<div class="empty">Выберите цель и факторы, затем перейдите к созданию модели.</div>';loadDataset();});$('#reload-dataset').addEventListener('click',loadDataset);$('#select-all-factors').addEventListener('click',()=>{const boxes=[...document.querySelectorAll('#studio-factors .studio-factor')];boxes.filter(x=>!x.disabled).slice(0,200).forEach(x=>{x.checked=true;});state.selectedFeatures=checkedFeatures();refreshCount();if(boxes.length>200)$('#factor-count').textContent=`Выбрано: ${checkedFeatures().length} / 200 (доступны первые 200)`;});$('#clear-factors').addEventListener('click',()=>{document.querySelectorAll('#studio-factors .studio-factor').forEach(x=>x.checked=false);state.selectedFeatures=[];refreshCount();});$('#test-fraction').addEventListener('input',updateSplit);$('#val-fraction').addEventListener('input',updateSplit);$('#threshold').addEventListener('input',()=>$('#threshold-value').textContent=Number($('#threshold').value).toFixed(2));document.querySelectorAll('input[name="threshold-mode"]').forEach(x=>x.addEventListener('change',()=>$('#threshold').disabled=x.value==='auto'&&x.checked));$('#auto-metrics').addEventListener('change',renderMetrics);$('#run-experiment').addEventListener('click',train);$('#studio-preview-processing').addEventListener('click',previewStudioPreprocessing);$('#prev-step').addEventListener('click',()=>showStep(Number(document.querySelector('.studio-steps [data-step].active')?.dataset.step||0)-1));$('#next-step').addEventListener('click',()=>showStep(Number(document.querySelector('.studio-steps [data-step].active')?.dataset.step||0)+1));document.querySelectorAll('[data-split]').forEach(b=>b.addEventListener('click',()=>loadSamples(b.dataset.split)));updateSplit();$('#threshold').disabled=true;if(state.datasetId)loadDataset();
 })();

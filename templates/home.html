@@ -148,6 +148,14 @@
     </div>
   </section>
 
+  <section class="da-ready-section" aria-label="Готовые модели">
+    <div class="da-section-head"><div><span class="da-kicker">ДЛЯ БЫСТРОГО ПРОГНОЗА</span><h2>Готовые модели</h2><p>Не нужно настраивать алгоритмы или обучать модель самостоятельно. Выберите задачу и заполните понятную форму.</p></div><a class="da-task-button" href="{{ url_for('pretrained_models') }}">Открыть каталог →</a></div>
+    <div class="da-ready-grid">
+      <article class="da-ready-card"><span class="da-ready-icon">◷</span><div><h3>Продолжительность госпитализации</h3><p>Прогноз количества дней пребывания в стационаре.</p><small>9 обязательных факторов</small></div><a href="{{ url_for('pretrained_models') }}">Выбрать модель →</a></article>
+      <article class="da-ready-card"><span class="da-ready-icon">✚</span><div><h3>Количество лабораторных исследований</h3><p>Прогноз количества исследований.</p><small>11 обязательных факторов</small></div><a href="{{ url_for('pretrained_models') }}">Выбрать модель →</a></article>
+    </div>
+  </section>
+
   <div class="da-bottom">
     <section class="da-panel da-reveal" id="da-dataset"><div class="da-panel-head"><div><span class="da-kicker">ИСТОЧНИК ДАННЫХ</span><h3>Данные для моделирования</h3></div><span class="da-status {% if dataset %}ready{% endif %}">{{ '● В SQLite' if dataset else '○ Не импортирован' }}</span></div>
       <p>Diabetes 130-US Hospitals, 1999–2008. Исторические сведения о госпитализациях пациентов с сахарным диабетом.</p>

@@ -1,0 +1,238 @@
+{% extends 'base.html' %}
+{% block title %}{{ task.title }} · Готовые модели{% endblock %}
+{% block crumb %}<a href="{{ url_for('pretrained_models') }}">Готовые модели</a> / {{ task.title }}{% endblock %}
+{% block body %}
+<div class="ready-page">
+  <div class="ready-heading"><div><span class="ready-eyebrow">{{ model_label|default('ГОТОВАЯ УЧЕБНАЯ МОДЕЛЬ') }}</span><h1>{{ task.title }}</h1><p>{{ description }}</p></div><a class="ready-back" href="{{ url_for('pretrained_models') }}">← К каталогу</a></div>
+  <div class="ready-form-layout">
+    <section class="ready-form-card">
+      <div class="ready-form-title"><span>ВХОДНЫЕ ДАННЫЕ</span><h2>Заполните информацию</h2><p>В форме {{ fields|length }} обязательных полей — по одному на каждый фактор выбранной модели. Подсказки помогут понять, что вводить.</p></div>
+      <button type="button" class="ready-secondary" id="fill-example">Заполнить пример</button>
+      {% if error %}<div class="ready-error">{{ error }}</div>{% endif %}
+      <form method="post" action="{% if form_action is defined %}{{ form_action }}{% else %}{{ url_for('pretrained_model_predict',task_id=task_id) }}{% endif %}" class="ready-fields">
+        {% for field in fields %}
+        <div class="ready-field">
+          <label for="field-{{ field.key }}">{{ loop.index }}. {{ field.label }} <em>*</em></label>
+          <small>{{ field.help }}</small>
+          {% if field.kind == 'number' %}
+            <input id="field-{{ field.key }}" name="{{ field.key }}" type="number" {% if field.min is defined %}min="{{ field.min }}"{% endif %} {% if field.example is defined %}data-example="{{ field.example }}"{% endif %} {% if field.max is defined and field.max is not none %}max="{{ field.max }}"{% endif %} step="{{ field.step|default('1') }}" required value="{{ request.form.get(field.key,'') }}" placeholder="Введите число">
+          {% elif field.kind == 'select' %}
+            {% set selected_option = namespace(label='') %}
+            {% for option in field.options %}{% if request.form.get(field.key) == option.value %}{% set selected_option.label = option.label %}{% endif %}{% endfor %}
+            <div class="ready-search-select" data-search-select>
+              <input id="field-{{ field.key }}-search" class="ready-search-input" type="text" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="field-{{ field.key }}-options" placeholder="Начните вводить название…" value="{{ selected_option.label }}" required>
+              <input type="hidden" id="field-{{ field.key }}" name="{{ field.key }}" value="{{ request.form.get(field.key, '') }}">
+              <div class="ready-search-menu" id="field-{{ field.key }}-options" role="listbox" hidden>
+                {% for option in field.options %}
+                <button type="button" class="ready-search-option" role="option" data-value="{{ option.value }}" data-label="{{ option.label }}">
+                  <span>{{ option.label }}</span>{% if option.value != option.label %}<small>{{ option.value }}</small>{% endif %}
+                </button>
+                {% endfor %}
+              </div>
+            </div>
+          {% else %}
+            <input id="field-{{ field.key }}" name="{{ field.key }}" type="text" list="options-{{ field.key }}" required value="{{ request.form.get(field.key,'') }}" placeholder="Введите или выберите значение">
+            <datalist id="options-{{ field.key }}">{% for option in field.options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}</datalist>
+          {% endif %}
+        </div>
+        {% endfor %}
+        <div class="ready-form-actions"><button class="ready-primary" type="submit">Рассчитать прогноз <span>→</span></button><span>Поля со звёздочкой обязательны</span></div>
+      </form>
+    </section>
+    <aside class="ready-side-card"><div class="ready-side-icon">✦</div><h3>Что произойдёт дальше?</h3><ol><li>Проверим, что все значения заполнены.</li><li>Передадим данные в выбранную обученную модель.</li><li>Покажем числовой прогноз и единицу измерения.</li></ol><div class="ready-side-tip"><strong>Важно</strong><p>Выбирайте понятные названия из списка. Приложение само передаст модели исходные значения и коды. Для числовых полей допустимые границы указаны словами и продублированы ограничениями ввода.</p></div></aside>
+  </div>
+  {% if result is defined and result is not none %}
+  <section class="ready-result" id="scenario-comparison"
+           data-key="{{ url_for('universal_model_form', model_id=model_id) if model_id is defined and model_id is not none else url_for('pretrained_model_form', task_id=task_id) }}"
+           data-number="{{ result if result is number else '' }}" data-unit="{{ unit|default('') }}">
+    <h2>Сравнение сценариев</h2>
+    <p>Закрепите текущий прогноз как сценарий A. Затем измените факторы и рассчитайте сценарий B.</p>
+    <button class="ready-secondary" type="button" id="pin-scenario">Закрепить как A</button>
+    <button class="ready-secondary" type="button" id="clear-scenario">Сбросить A</button>
+    <p id="scenario-summary" role="status"></p>
+    <div id="scenario-details" hidden>
+      <dl class="scenario-values">
+        <div><dt>Сценарий A · закреплённый прогноз</dt><dd id="scenario-a"></dd></div>
+        <div><dt>Сценарий B · текущий прогноз</dt><dd id="scenario-b"></dd></div>
+        <div><dt>Изменение прогноза</dt><dd id="scenario-delta"></dd></div>
+      </dl>
+      <h3>Какие значения изменились</h3>
+      <p id="scenario-change-note"></p>
+      <div class="table-wrap" id="scenario-changes" hidden>
+        <table class="data-table"><thead><tr><th>Фактор</th><th>A</th><th>B</th></tr></thead>
+        <tbody id="scenario-changes-body"></tbody></table>
+      </div>
+    </div>
+    <script type="application/json" id="scenario-inputs">[
+      {% for field in fields %}
+      {{ {'key': field.key, 'label': field.label, 'value': request.form.get(field.key, '')}|tojson }}{% if not loop.last %},{% endif %}
+      {% endfor %}
+    ]</script>
+  </section>
+  <section class="ready-result"><div><span class="ready-eyebrow">РЕЗУЛЬТАТ РАСЧЁТА</span><h2>Прогноз модели</h2><p>Расчёт выполнен с использованием заранее подготовленной модели.</p></div><div class="ready-result-value">{% if result is mapping and result.classification %}<strong>{{ result.class_label }}</strong><span>вероятность: {{ '%.1f'|format(result.probability) }}%</span>{% else %}<strong>{{ '%.2f'|format(result) }}</strong><span>{{ unit }}</span>{% endif %}</div><p class="ready-disclaimer">Это оценка, полученная моделью на исторических данных, а не фактический результат и не медицинская рекомендация.</p></section>
+    {% if shap_data is defined and shap_data %}
+    <section class="ready-result shap-passport">
+      <div><span class="ready-eyebrow">ИНТЕРПРЕТИРУЕМОСТЬ МОДЕЛИ</span><h2>Паспорт прогноза · SHAP</h2><p>Показывает, какие факторы и насколько повлияли на результат именно для введённых значений.</p></div>
+      {% if shap_data.available %}
+      <div class="shap-summary"><div><small>Базовое значение модели</small><strong>{{ '%.4f'|format(shap_data.base_value) }}</strong></div><div><small>Выход модели для записи</small><strong>{{ '%.4f'|format(shap_data.prediction) }}</strong></div></div>
+      <div class="shap-chart">
+        {% for item in shap_data.contributions %}
+        <div class="shap-row"><div class="shap-label" title="{{ item.feature }}">{{ item.feature }}</div><div class="shap-track"><i class="{{ 'positive' if item.value >= 0 else 'negative' }}" style="width:{{ (item.value|abs / shap_data.scale * 100)|round(1) }}%"></i></div><b class="{{ 'positive-text' if item.value >= 0 else 'negative-text' }}">{{ '%+.4f'|format(item.value) }}</b></div>
+        {% endfor %}
+      </div>
+      <p class="shap-note">{{ shap_data.note }}</p>
+      {% else %}<p class="ready-disclaimer">{{ shap_data.error }}</p>{% endif %}
+      <p class="ready-disclaimer">SHAP объясняет вклад признаков в выход конкретной модели. Это не устанавливает причинность и не является медицинской рекомендацией.</p>
+    </section>
+    {% endif %}
+  {% endif %}
+</div>
+<script>
+  const comparison = document.querySelector('#scenario-comparison');
+  if (comparison) {
+    const key = 'diamed:scenario:v2:' + comparison.dataset.key;
+    const output = document.querySelector('.ready-result-value').innerText.trim();
+    const number = comparison.dataset.number;
+    const unit = comparison.dataset.unit;
+    const factors = JSON.parse(document.querySelector('#scenario-inputs').textContent);
+    const summary = document.querySelector('#scenario-summary');
+    const details = document.querySelector('#scenario-details');
+    const clear = document.querySelector('#clear-scenario');
+    const renderComparison = () => {
+      const pinned = JSON.parse(sessionStorage.getItem(key) || 'null');
+      details.hidden = !pinned;
+      clear.disabled = !pinned;
+      summary.textContent = pinned ? '' : 'Сценарий A пока не закреплён.';
+      if (!pinned) return;
+
+      document.querySelector('#scenario-a').textContent = pinned.output;
+      document.querySelector('#scenario-b').textContent = output;
+      const numeric = pinned.number !== '' && number !== '';
+      const delta = Number((Number(number) - Number(pinned.number)).toFixed(2));
+      const formatted = new Intl.NumberFormat('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero'});
+      const direction = delta > 0 ? 'Выше' : delta < 0 ? 'Ниже' : 'Без изменений';
+      document.querySelector('#scenario-delta').textContent = numeric
+        ? `${direction} · ${formatted.format(delta)} ${unit}`.trim()
+        : (pinned.label === label ? 'Класс сохранился' : 'Класс изменился');
+
+      const before = new Map(pinned.factors.map(factor => [factor.key, factor.value]));
+      const changed = factors.filter(factor => before.get(factor.key) !== factor.value);
+      const rows = document.querySelector('#scenario-changes-body');
+      rows.replaceChildren();
+      for (const factor of changed) {
+        const row = rows.insertRow();
+        for (const value of [factor.label, before.get(factor.key), factor.value]) {
+          row.insertCell().textContent = value || '—';
+        }
+      }
+      document.querySelector('#scenario-changes').hidden = !changed.length;
+      document.querySelector('#scenario-change-note').textContent = changed.length
+        ? `Изменено факторов: ${changed.length} из ${factors.length}.`
+        : 'Значения факторов в обоих сценариях совпадают.';
+    };
+    const label = document.querySelector('.ready-result-value strong').textContent.trim();
+    document.querySelector('#pin-scenario').addEventListener('click', () => {
+      sessionStorage.setItem(key, JSON.stringify({output, number, label, factors}));
+      renderComparison();
+    });
+    clear.addEventListener('click', () => {
+      sessionStorage.removeItem(key);
+      renderComparison();
+    });
+    renderComparison();
+  }
+
+(() => {
+  document.querySelector('#fill-example')?.addEventListener('click', () => {
+    const form = document.querySelector('.ready-fields');
+    for (const input of form.querySelectorAll('input[type="number"]')) {
+      const min = Number(input.min || 0);
+      const max = Number(input.max || min);
+      input.value = input.dataset.example ?? (input.step === '1' ? Math.round((min + max) / 2) : (min + max) / 2);
+    }
+    for (const wrapper of form.querySelectorAll('[data-search-select]')) {
+      wrapper.querySelector('.ready-search-option')?.click();
+    }
+    for (const input of form.querySelectorAll('input[list]')) {
+      input.value = input.list?.options[0]?.value || '';
+    }
+  });
+  document.querySelectorAll('[data-search-select]').forEach((wrapper) => {
+    const search = wrapper.querySelector('.ready-search-input');
+    const hidden = wrapper.querySelector('input[type="hidden"]');
+    const menu = wrapper.querySelector('.ready-search-menu');
+    const options = Array.from(menu.querySelectorAll('.ready-search-option'));
+    let activeIndex = -1;
+
+    const visibleOptions = () => options.filter((option) => !option.hidden);
+    const closeMenu = () => {
+      menu.hidden = true;
+      search.setAttribute('aria-expanded', 'false');
+      activeIndex = -1;
+      options.forEach((option) => option.classList.remove('active'));
+    };
+    const openMenu = () => {
+      menu.hidden = false;
+      search.setAttribute('aria-expanded', 'true');
+    };
+    const filterOptions = () => {
+      const query = search.value.trim().toLocaleLowerCase('ru');
+      options.forEach((option) => {
+        const haystack = `${option.dataset.label} ${option.dataset.value}`.toLocaleLowerCase('ru');
+        option.hidden = query !== '' && !haystack.includes(query);
+      });
+      activeIndex = -1;
+      options.forEach((option) => option.classList.remove('active'));
+      openMenu();
+    };
+    const choose = (option) => {
+      search.value = option.dataset.label;
+      hidden.value = option.dataset.value;
+      search.setCustomValidity('');
+      closeMenu();
+    };
+
+    search.addEventListener('focus', filterOptions);
+    search.addEventListener('input', () => {
+      hidden.value = '';
+      search.setCustomValidity('');
+      filterOptions();
+    });
+    options.forEach((option) => option.addEventListener('click', () => choose(option)));
+    search.addEventListener('keydown', (event) => {
+      const matches = visibleOptions();
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (menu.hidden) openMenu();
+        if (!matches.length) return;
+        activeIndex = event.key === 'ArrowDown'
+          ? (activeIndex + 1) % matches.length
+          : (activeIndex - 1 + matches.length) % matches.length;
+        options.forEach((option) => option.classList.remove('active'));
+        matches[activeIndex].classList.add('active');
+        matches[activeIndex].scrollIntoView({ block: 'nearest' });
+      } else if (event.key === 'Enter' && !menu.hidden && activeIndex >= 0 && matches[activeIndex]) {
+        event.preventDefault();
+        choose(matches[activeIndex]);
+      } else if (event.key === 'Escape') {
+        closeMenu();
+      }
+    });
+    search.addEventListener('blur', () => {
+      window.setTimeout(() => {
+        if (!wrapper.contains(document.activeElement)) closeMenu();
+      }, 120);
+    });
+    const form = wrapper.closest('form');
+    if (form) form.addEventListener('submit', (event) => {
+      if (!hidden.value) {
+        event.preventDefault();
+        search.setCustomValidity('Выберите вариант из выпадающего списка.');
+        search.reportValidity();
+        search.focus();
+      }
+    });
+  });
+})();
+</script>
+{% endblock %}

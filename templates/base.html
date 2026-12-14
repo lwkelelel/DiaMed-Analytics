@@ -1,11 +1,12 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{% block title %}DiaMed Analytics{% endblock %}</title><link rel="stylesheet" href="{{ url_for('static',filename='style.css',v='20261205b') }}"></head>
+<title>{% block title %}DiaMed Analytics{% endblock %}</title><link rel="stylesheet" href="{{ url_for('static',filename='style.css',v='20261214-delete-visibility') }}"></head>
 <body><div class="layout"><aside class="sidebar">
 <a class="brand" href="{{ url_for('home') }}"><span class="brand-mark">✚</span><span><strong>DiaMed <em>Analytics</em></strong><small>Интеллектуальная медицинская аналитика</small></span></a>
 <div class="sidebar-label">РАБОЧАЯ ОБЛАСТЬ</div>
 <a class="nav-link {% if active=='home' %}selected{% endif %}" href="{{ url_for('home') }}"><span>⌂</span> Обзор проекта</a>
 <a class="nav-link {% if active=='studio' %}selected{% endif %}" href="{{ url_for('studio') }}"><span>⚙</span> Универсальный эксперимент</a>
+<a class="nav-link {% if active=='models' %}selected{% endif %}" href="{{ url_for('pretrained_models') }}"><span>✦</span> Готовые модели</a>
 <div class="sidebar-label">УЧЕБНЫЕ СЦЕНАРИИ</div>
 <a class="nav-link {% if active=='1' %}selected{% endif %}" href="{{ url_for('task_view',task_id=1) }}"><span>↗</span><span>Длительность госпитализации<small>Ахметова М.Ф.</small></span></a>
 <a class="nav-link {% if active=='2' %}selected{% endif %}" href="{{ url_for('task_view',task_id=2) }}"><span>◫</span><span>Лабораторная нагрузка<small>Закиров И.И.</small></span></a>

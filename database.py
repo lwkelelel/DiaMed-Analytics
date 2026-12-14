@@ -87,6 +87,11 @@ def init_db():
             (2, 'Прогнозирование числа лабораторных исследований', 'num_lab_procedures', 'Закиров И.И.')
         ])
 
+    with connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        if 'archived' not in {row['name'] for row in con.execute('PRAGMA table_info(datasets)')}:
+            con.execute('ALTER TABLE datasets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0')
+
     upgrade_schema()
 
 

@@ -16,7 +16,8 @@
   <div class="step-guide"><span class="guide-icon">✦</span><div><strong id="studio-guide-title">Изучение данных</strong><p id="studio-guide-text">Изучите структуру датасета, типы столбцов, пропуски и распределения признаков.</p></div><span id="studio-step-count">01 / 05</span></div>
   <section class="studio-step" data-step-panel="0"><div class="panel studio-panel">
     <div class="panel-header"><div><h3>1. Изучение данных</h3><p class="muted">Выберите готовый датасет или загрузите свой CSV.</p></div><span class="pill">SQLite</span></div>
-    <div class="studio-row"><label>Активный датасет<select id="studio-dataset" class="select">{% for d in datasets %}<option value="{{ d.id }}" {% if dataset and d.id==dataset.id %}selected{% endif %}>№{{ d.id }} · {{ d.name }} ({{ d.row_count }} строк)</option>{% endfor %}</select></label><button class="btn outline" id="reload-dataset" type="button">Обновить структуру ↻</button></div>
+    <div class="studio-row"><label>Активный датасет<select id="studio-dataset" class="select">{% for d in datasets %}<option value="{{ d.id }}" data-user-uploaded="{{ 1 if d.user_uploaded else 0 }}" {% if dataset and d.id==dataset.id %}selected{% endif %}>№{{ d.id }} · {{ d.name }} ({{ d.row_count }} строк)</option>{% endfor %}</select></label><button class="btn outline" id="reload-dataset" type="button">Обновить структуру ↻</button><button class="btn outline" id="delete-dataset" type="button" hidden>Удалить датасет</button></div>
+    <div id="dataset-delete-status" role="status" aria-live="polite"></div>
     <div class="studio-row dataset-update-row"><label>Заменить содержимое выбранного датасета (CSV)<input type="file" id="replace-dataset-file" accept=".csv,text/csv" class="input"></label><button class="btn outline" id="replace-dataset" type="button">Обновить этот датасет</button></div>
     <form class="studio-row" method="post" action="{{ url_for('studio_import_example') }}"><label>Готовые датасеты<select name="example" class="select">{% for key, label in examples.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label><button class="btn outline" type="submit">Использовать датасет</button></form>
     <form class="studio-row" method="post" action="{{ url_for('import_data') }}" enctype="multipart/form-data"><label>Добавить новый датасет<input type="file" name="csv_file" accept=".csv,text/csv" required></label><button class="btn outline" type="submit">Загрузить CSV в SQLite</button></form>
@@ -62,6 +63,7 @@
     </div>
     <div class="info-strip" id="model-description">Для регрессии используется модель линейной регрессии. Для классификации — логистическая регрессия с балансировкой весов классов.</div>
     <h4>Метрики, которые нужно рассчитать</h4><p class="muted" id="metric-recommendation">Выберите только те метрики, которые хотите увидеть в результатах.</p>
+    <label class="metric-choice"><input id="auto-metrics" type="checkbox" checked> Подбирать метрики автоматически</label>
     <div class="metric-select" id="metric-select"></div>
     <div class="studio-actions"><button class="btn primary big" id="run-experiment" type="button">Сформировать выборки и обучить модель</button><span id="train-status" class="muted">Результаты будут сохранены в SQLite.</span></div>
   </div></section>
@@ -70,7 +72,13 @@
     <div id="result-hypothesis" class="info-strip"></div><div id="result-imbalance"></div>
     <div class="panel" id="regression-factor-scatter-panel" hidden><div class="panel-header"><div><h4>Диаграмма рассеяния: фактор X и цель Y</h4><p class="muted">Зависимость целевого признака от числового фактора на тестовой выборке.</p></div><span class="pill">X → Y</span></div><div id="regression-factor-scatter" class="plot"></div></div>
     <div class="panel" id="regression-scatter-panel" hidden><div class="panel-header"><div><h4>Диаграмма рассеяния: факт и прогноз</h4><p class="muted">Каждая точка — объект тестовой выборки; диагональ обозначает идеальный прогноз.</p></div><span class="pill">TEST</span></div><div id="regression-scatter" class="plot"></div></div>
-    <div id="result-metrics"></div>
+    <div id="result-metrics"></div><div id="baseline-result" class="panel metric-split" hidden></div><div id="error-bands"></div>
+    <div class="panel learning-curve-panel" id="learning-curve-panel">
+      <div class="panel-header"><div><h4>Анализ переобучения модели</h4><p class="muted">Кривая обучаемости показывает, как меняется качество на обучающей и контрольной выборках при увеличении объёма обучающих данных.</p></div><span class="pill">LEARNING CURVE</span></div>
+      <div id="learning-curve-status" class="info-strip">После обучения здесь появится диагностика переобучения.</div>
+      <div id="learning-curve-chart" class="plot"></div>
+      <p class="caption">Для классификации используется F1, для регрессии — R². Контрольная выборка не участвует в обучении кривой; если валидационная выборка не сформирована, используется тестовая. Диагностика носит рекомендательный характер.</p>
+    </div>
     <div id="threshold-result"></div>
   </div></section>
   <section class="studio-step" data-step-panel="4">
@@ -82,7 +90,7 @@
     <p id="saved-model" class="muted"></p>
     <div class="studio-two">
       <div class="panel interpretation-panel"><h4>Коэффициенты факторов</h4><p class="muted">Показаны веса после предобработки. Для линейных моделей знак указывает направление связи, абсолютная величина — масштаб веса; это не доказательство причинности.</p><div id="studio-coefficients"><div class="empty">Сначала обучите модель.</div></div></div>
-      <div class="panel interpretation-panel"><h4>Проверка прогноза</h4><p class="muted">Выберите запись из исходного датасета и рассчитайте прогноз сохранённой моделью.</p><label>Идентификатор записи<select id="studio-predict-record" class="select"><option value="">Сначала обучите модель</option></select></label><button class="btn primary" id="studio-predict-button" type="button" disabled>Рассчитать прогноз →</button><div id="studio-predict-output" class="prediction-output"><div class="empty">Результат прогноза появится здесь.</div></div></div>
+      <div class="panel interpretation-panel studio-predict-card"><h4>Проверка прогноза</h4><p class="muted">Выберите запись из исходного датасета и рассчитайте прогноз сохранённой моделью.</p><div class="studio-predict-controls"><label>Идентификатор записи<select id="studio-predict-record" class="select"><option value="">Сначала обучите модель</option></select></label><button class="btn primary" id="studio-predict-button" type="button" disabled>Рассчитать прогноз →</button></div><div id="studio-predict-output" class="prediction-output"><div class="empty">Результат прогноза появится здесь.</div></div></div>
     </div>
   </div>
   <div class="panel studio-panel" id="samples-panel">
@@ -93,4 +101,4 @@
   <div class="step-bottom"><button type="button" class="btn outline" id="prev-step" disabled>← Назад</button><span id="bottom-indicator">Этап 1 из 5</span><button type="button" class="btn primary" id="next-step">Следующий этап →</button></div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static',filename='studio.js',v='20261206-history') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static',filename='studio.js',v='20261214-dataset-refresh') }}"></script>{% endblock %}
