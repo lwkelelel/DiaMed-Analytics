@@ -4,6 +4,10 @@ import io
 import json
 import threading
 import sqlite3
+import tempfile
+from urllib.error import URLError
+from urllib.request import urlopen
+from zipfile import BadZipFile, ZipFile
 from datetime import datetime
 from collections import OrderedDict
 from pathlib import Path
@@ -672,6 +676,35 @@ STUDIO_EXAMPLES = {
 }
 
 
+def diabetes_example_path():
+    path = DATA_DIR / 'diabetic_data.csv'
+    if path.is_file():
+        return path
+
+    url = 'https://archive.ics.uci.edu/static/public/296/diabetes+130-us+hospitals+for+years+1999-2008.zip'
+    with urlopen(url, timeout=30) as response:
+        payload = response.read(8 * 1024 * 1024 + 1)
+    if len(payload) > 8 * 1024 * 1024:
+        raise ValueError('Архив UCI превышает ожидаемый размер.')
+
+    with ZipFile(io.BytesIO(payload)) as archive:
+        entry = archive.getinfo('diabetic_data.csv')
+        if entry.file_size > 25 * 1024 * 1024:
+            raise ValueError('CSV из архива UCI превышает ожидаемый размер.')
+        csv_data = archive.read(entry)
+    if hashlib.sha256(csv_data).hexdigest() != '0689e7ec031237dc63031b938805c48377748761a3b26acab621567afa24df97':
+        raise ValueError('Контрольная сумма CSV из UCI не совпала с ожидаемой.')
+
+    with tempfile.NamedTemporaryFile(dir=DATA_DIR, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        temporary.write_bytes(csv_data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
 @app.post('/studio/example')
 def studio_import_example():
     from sklearn.datasets import load_breast_cancer, load_wine
@@ -680,11 +713,11 @@ def studio_import_example():
     if key not in STUDIO_EXAMPLES:
         abort(400)
     if key == 'diabetic_data':
-        path = DATA_DIR / 'diabetic_data.csv'
-        if not path.is_file():
-            flash('Импортируйте diabetic_data.csv с главной страницы.', 'warning')
+        try:
+            dataset_id, _ = import_csv(diabetes_example_path())
+        except (URLError, OSError, BadZipFile, KeyError, ValueError):
+            flash('Не удалось скачать или импортировать Diabetes из UCI. Повторите попытку или загрузите diabetic_data.csv вручную.', 'error')
             return redirect(url_for('home'))
-        dataset_id, _ = import_csv(path)
         return redirect(url_for('studio', dataset_id=dataset_id))
     frame = {
         'wisconsin': load_breast_cancer,
